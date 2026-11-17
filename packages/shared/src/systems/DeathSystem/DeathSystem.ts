@@ -4,7 +4,6 @@ import {
   removeEntity,
   observe,
   onAdd,
-  isNested,
 } from "bitecs";
 import { createBonesEntity, createUnitEntity } from "../../entities";
 import {
@@ -15,34 +14,21 @@ import {
   Player,
   Position,
 } from "../../components";
-import { giveExpToEntity } from "../LevelUpSystem";
-import { legacyGameEvents } from "../../events";
 import { Faction, UnitName, type World } from "../../types";
 
-const giveExpToEnemyPlayers = (
-  world: World,
-  eid: number,
-  experience: number,
-) => {
-  const enemyComponents = hasComponent(world, eid, Crown)
-    ? [Necro, Player]
-    : [Crown, Player];
-
-  // TODO: nested query might be overkill here
-  const enemyPlayers = query(world, enemyComponents, isNested);
-
-  if (enemyPlayers.length === 0) {
-    console.warn(
-      `Experience could not be awarded. No enemy players found for ${eid}.`,
-    );
-  }
-
-  for (const player of enemyPlayers) {
-    giveExpToEntity(world, player, experience);
-  }
+export type DeathSystemOptions = {
+  /** what a dead Crown unit leaves behind (default: "bones") */
+  crownRemains?: "bones" | "skeleton";
 };
 
-export const createDeathSystem = (world: World, faction: Faction) => {
+/**
+ * Resolves [Dead] entities: emits `gameOver$` when a [Player] dies, leaves
+ * remains for Crown units, awards exp and finally removes the entity.
+ */
+export const createDeathSystem = (
+  world: World,
+  { crownRemains = "bones" }: DeathSystemOptions = {},
+) => {
   // death "effects" occur before the entity is deleted
   const deadPlayerQueue: number[] = [];
 
@@ -51,8 +37,10 @@ export const createDeathSystem = (world: World, faction: Faction) => {
   return (world: World) => {
     const deadPlayersEntered = deadPlayerQueue.splice(0);
     for (const eid of deadPlayersEntered) {
-      // emit game over event
-      legacyGameEvents.emitGameOver();
+      world.gameEvents?.gameOver$.next({
+        winner: hasComponent(world, eid, Necro) ? Faction.Crown : Faction.Necro,
+        time: world.time?.elapsed ?? 0,
+      });
     }
 
     for (const eid of query(world, [Dead])) {
@@ -60,17 +48,16 @@ export const createDeathSystem = (world: World, faction: Faction) => {
       if (hasComponent(world, eid, Crown)) {
         const x = Position.x[eid];
         const y = Position.y[eid];
-        // spawn bones or skeleton depending on mode
-        if (faction === Faction.Necro) {
-          createBonesEntity(world, x, y);
-        } else {
+        if (crownRemains === "skeleton") {
           createUnitEntity(world, UnitName.Skeleton, x, y);
+        } else {
+          createBonesEntity(world, x, y);
         }
       }
 
-      // reward exp if applicable
       if (hasComponent(world, eid, ExpReward)) {
-        giveExpToEnemyPlayers(world, eid, ExpReward.amount[eid]);
+        // every kill feeds the one experience pool that pays for upgrade rounds
+        world.experience += ExpReward.amount[eid];
       }
 
       removeEntity(world, eid);

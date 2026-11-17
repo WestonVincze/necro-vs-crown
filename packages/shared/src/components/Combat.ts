@@ -1,4 +1,4 @@
-import { Faction } from "types";
+import type { Faction } from "../types";
 
 export const RangedUnit = {
   projectileType: [] as number[],

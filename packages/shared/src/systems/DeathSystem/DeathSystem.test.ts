@@ -2,10 +2,7 @@ import {
   addComponent,
   addComponents,
   addEntity,
-  createWorld,
   entityExists,
-  getAllEntities,
-  hasComponent,
   query,
 } from "bitecs";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -13,15 +10,16 @@ import {
   Bones,
   Crown,
   Dead,
-  Experience,
   ExpReward,
-  ItemDrops,
   Necro,
   Player,
   Position,
+  UnitMeta,
 } from "../../components";
+import type { GameOverEvent } from "../../events";
+import { Faction, UnitName, type World } from "../../types";
+import { createGameWorld } from "../../utils";
 import { createDeathSystem } from "./DeathSystem";
-import { Faction } from "../../types";
 
 describe("DeathSystem", () => {
   let world: World;
@@ -29,8 +27,8 @@ describe("DeathSystem", () => {
   let eid: number;
 
   beforeEach(() => {
-    world = createWorld();
-    deathSystem = createDeathSystem(world, Faction.Necro);
+    world = createGameWorld();
+    deathSystem = createDeathSystem(world);
     eid = addEntity(world);
     addComponent(world, eid, Dead);
   });
@@ -41,55 +39,67 @@ describe("DeathSystem", () => {
     expect(entityExists(world, eid)).toBe(false);
   });
 
-  it("adds [Experience] to enemy players", () => {
-    const player = addEntity(world);
-    addComponent(world, player, Player);
-    addComponent(world, player, Necro);
-
+  it("adds the [ExpReward] of the dead to the shared experience pool", () => {
     addComponent(world, eid, ExpReward);
     ExpReward.amount[eid] = 50;
-    addComponent(world, eid, Crown);
 
     deathSystem(world);
 
-    expect(hasComponent(world, player, Experience)).toBe(true);
-    expect(Experience.amount[player]).toBe(50);
+    expect(world.experience).toBe(50);
   });
 
   it("creates [Bones] when a [Crown] unit dies", () => {
-    addComponent(world, eid, Crown);
-    addComponent(world, eid, ItemDrops);
-    addComponent(world, eid, Position);
+    addComponents(world, eid, [Crown, Position]);
     Position.x[eid] = 50;
     Position.y[eid] = 50;
 
     deathSystem(world);
 
     const bones = query(world, [Bones]);
-    expect(bones.length).toBeGreaterThan(0);
+    expect(bones.length).toBe(1);
     expect(Position.x[bones[0]]).toBe(50);
     expect(Position.y[bones[0]]).toBe(50);
   });
 
-  it("should handle multiple deaths at once", () => {
-    const player = addEntity(world);
-    addComponents(world, player, [Player, Necro]);
-    let entities = [];
+  it("raises a skeleton instead when configured to", () => {
+    const system = createDeathSystem(world, { crownRemains: "skeleton" });
+    addComponents(world, eid, [Crown, Position]);
 
+    system(world);
+
+    expect(query(world, [Bones]).length).toBe(0);
+    const [skeleton] = query(world, [Necro, UnitMeta]);
+    expect(UnitMeta.name[skeleton]).toBe(UnitName.Skeleton);
+  });
+
+  it("handles multiple deaths at once", () => {
+    const entities: number[] = [];
     for (let i = 0; i < 100; i++) {
       const entity = addEntity(world);
       entities.push(entity);
-      addComponents(world, entity, [Dead, ExpReward, Crown]);
+      addComponents(world, entity, [Dead, ExpReward]);
       ExpReward.amount[entity] = 10;
     }
 
-    expect(getAllEntities(world).length).toBe(102);
+    deathSystem(world);
+
+    for (const entity of entities) {
+      expect(entityExists(world, entity)).toBe(false);
+    }
+    expect(world.experience).toBe(1000);
+  });
+
+  it("ends the game in favour of the other faction when a [Player] dies", () => {
+    const events: GameOverEvent[] = [];
+    world.gameEvents.gameOver$.subscribe((e) => events.push(e));
+
+    const player = addEntity(world);
+    addComponents(world, player, [Player, Necro]);
+    addComponent(world, player, Dead);
 
     deathSystem(world);
 
-    for (const eid of entities) {
-      expect(!entityExists(world, eid));
-    }
-    expect(Experience.amount[player]).toBe(1000);
+    expect(events.length).toBe(1);
+    expect(events[0].winner).toBe(Faction.Crown);
   });
 });

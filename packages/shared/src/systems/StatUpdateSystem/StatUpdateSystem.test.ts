@@ -1,270 +1,96 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { addComponent, hasComponent } from "bitecs";
 import {
   Armor,
+  Damage,
+  Health,
   MaxHealth,
-  UnitMeta,
   UpdateStatsRequest,
 } from "../../components";
-import { StatUpdate, UnitName, StatName } from "../../types";
-import { addComponent, addEntity, createWorld, hasComponent } from "bitecs";
-import { beforeEach, describe, expect, it } from "vitest";
+import { createUnitEntity } from "../../entities";
+import { StatName, UnitName, type World } from "../../types";
+import { createGameWorld } from "../../utils";
+import { createHealthSystem } from "../HealthSystems";
 import {
   createStatUpdateSystem,
   updateStatsByEid,
   updateUnitBaseStats,
 } from "./StatUpdateSystem";
 
-const BASE_STAT_VALUE = 10;
-const STAT_INCREASE_VALUE = 5;
-const STAT_DECREASE_VALUE = -5;
-
-const MOCK_STAT_UPDATE_INCREASE: StatUpdate[] = [
-  {
-    name: StatName.Armor,
-    value: STAT_INCREASE_VALUE,
-  },
-];
-
-const MOCK_STAT_UPDATE_DECREASE: StatUpdate[] = [
-  {
-    name: StatName.Armor,
-    value: STAT_DECREASE_VALUE,
-  },
-];
-describe("Deprecated Test", () => {
-  it("is not implemented", () => expect(true).toBe(true));
-});
-
-/* DEPRECATED
 describe("StatUpdateSystem", () => {
   let world: World;
+  let eid: number;
+  const statUpdate = createStatUpdateSystem();
 
   beforeEach(() => {
-    world = createWorld();
+    world = createGameWorld();
+    eid = createUnitEntity(world, UnitName.Skeleton, 0, 0);
   });
 
-  describe("updateStat", () => {
-    it("adds an UpdateStatRequest component with correct values", () => {
-      const eid = addEntity(world);
-      updateStatsByEid(world, eid, MOCK_STAT_UPDATE_INCREASE);
+  it("applies queued updates to base and current, then clears the request", () => {
+    const armor = Armor.current[eid];
+    updateStatsByEid(world, eid, [{ name: StatName.Armor, value: 2 }]);
+    updateStatsByEid(world, eid, [{ name: StatName.Armor, value: 3 }]);
+    statUpdate(world);
 
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(true);
-      expect(UpdateStatsRequest[eid].statUpdates).toEqual(
-        MOCK_STAT_UPDATE_INCREASE,
-      );
-    });
-
-    it("does nothing if entity does not exit", () => {
-      const eid = 1;
-      updateStatsByEid(world, eid, MOCK_STAT_UPDATE_INCREASE);
-
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-    });
-
-    it("accumulates value if multiple requests are made to the same entity and stat", () => {
-      const eid = addEntity(world);
-      updateStatsByEid(world, eid, MOCK_STAT_UPDATE_INCREASE);
-      updateStatsByEid(world, eid, MOCK_STAT_UPDATE_INCREASE);
-      updateStatsByEid(world, eid, MOCK_STAT_UPDATE_INCREASE);
-
-      expect(UpdateStatsRequest[eid].statUpdates.length).toBe(1);
-      expect(UpdateStatsRequest[eid].statUpdates[0].value).toBe(
-        STAT_INCREASE_VALUE * 3,
-      );
-    });
+    expect(Armor.current[eid]).toBe(armor + 5);
+    expect(Armor.base[eid]).toBe(armor + 5);
+    expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
   });
 
-  describe("updateStatsByUnitType", () => {
-    it("adds UpdateStatsRequest with given values to units that match the UnitName parameter", () => {
-      const skeleton1 = addEntity(world);
-      const skeleton2 = addEntity(world);
-      const skeleton3 = addEntity(world);
+  it("raising MaxHealth raises the health bar and heals by the raised amount", () => {
+    const max = Health.max[eid];
+    Health.current[eid] = max - 4;
 
-      addComponent(world, skeleton1, UnitMeta);
-      UnitMeta.name[skeleton1] = UnitName.Skeleton;
-      addComponent(world, skeleton2, UnitMeta);
-      UnitMeta.name[skeleton2] = UnitName.Skeleton;
-      addComponent(world, skeleton3, UnitMeta);
-      UnitMeta.name[skeleton3] = UnitName.Skeleton;
+    updateStatsByEid(world, eid, [{ name: StatName.MaxHealth, value: 10 }]);
+    statUpdate(world);
 
-      updateUnitBaseStats(world, UnitName.Skeleton, MOCK_STAT_UPDATE_INCREASE);
-
-      expect(hasComponent(world, skeleton1, UpdateStatsRequest)).toBe(true);
-      expect(UpdateStatsRequest[skeleton1].statUpdates).toEqual(
-        MOCK_STAT_UPDATE_INCREASE,
-      );
-      expect(hasComponent(world, skeleton2, UpdateStatsRequest)).toBe(true);
-      expect(UpdateStatsRequest[skeleton2].statUpdates).toEqual(
-        MOCK_STAT_UPDATE_INCREASE,
-      );
-      expect(hasComponent(world, skeleton3, UpdateStatsRequest)).toBe(true);
-      expect(UpdateStatsRequest[skeleton3].statUpdates).toEqual(
-        MOCK_STAT_UPDATE_INCREASE,
-      );
-    });
-
-    it("does not effect units that don't match the provided unitName", () => {
-      const skeleton = addEntity(world);
-      const guard = addEntity(world);
-      const paladin = addEntity(world);
-
-      addComponent(world, skeleton, UnitMeta);
-      UnitMeta.name[skeleton] = UnitName.Skeleton;
-      addComponent(world, guard, UnitMeta);
-      UnitMeta.name[guard] = UnitName.Guard;
-      addComponent(world, paladin, UnitMeta);
-      UnitMeta.name[paladin] = UnitName.Paladin;
-
-      updateUnitBaseStats(world, UnitName.Skeleton, MOCK_STAT_UPDATE_INCREASE);
-
-      expect(hasComponent(world, skeleton, UpdateStatsRequest)).toBe(true);
-      expect(UpdateStatsRequest[skeleton].statUpdates).toEqual(
-        MOCK_STAT_UPDATE_INCREASE,
-      );
-      expect(hasComponent(world, guard, UpdateStatsRequest)).toBe(false);
-      expect(hasComponent(world, paladin, UpdateStatsRequest)).toBe(false);
-    });
-
-    it("does not break if no units are found", () => {
-      updateUnitBaseStats(world, UnitName.Skeleton, MOCK_STAT_UPDATE_INCREASE);
-    });
+    expect(MaxHealth.current[eid]).toBe(max + 10);
+    expect(Health.max[eid]).toBe(max + 10);
+    expect(Health.current[eid]).toBe(max - 4 + 10);
   });
 
-  describe("statUpdateSystem", () => {
-    let eid: number;
-    let statUpdateSystem: (world: World) => World;
+  it("lowering MaxHealth trims health that no longer fits but never kills", () => {
+    const max = Health.max[eid];
 
-    beforeEach(() => {
-      statUpdateSystem = createStatUpdateSystem();
-      eid = addEntity(world);
-      addComponent(world, eid, Armor);
-      addComponent(world, eid, UpdateStatsRequest);
-    });
+    updateStatsByEid(world, eid, [{ name: StatName.MaxHealth, value: -3 }]);
+    statUpdate(world);
+    expect(Health.max[eid]).toBe(max - 3);
+    expect(Health.current[eid]).toBe(max - 3);
 
-    it("modifies the stat of a unit and removes the UpdateStatsRequest component", () => {
-      Armor.base[eid] = BASE_STAT_VALUE;
-      Armor.current[eid] = BASE_STAT_VALUE;
+    updateStatsByEid(world, eid, [{ name: StatName.MaxHealth, value: -9999 }]);
+    statUpdate(world);
+    expect(Health.max[eid]).toBe(1);
+    expect(Health.current[eid]).toBe(1);
+  });
 
-      UpdateStatsRequest[eid] = { statUpdates: MOCK_STAT_UPDATE_INCREASE };
+  it("a wounded unit can heal up to its upgraded maximum", () => {
+    const max = Health.max[eid];
+    updateStatsByEid(world, eid, [{ name: StatName.MaxHealth, value: 10 }]);
+    statUpdate(world);
 
-      statUpdateSystem(world);
+    addComponent(world, eid, Damage);
+    Damage.amount[eid] = 1;
+    createHealthSystem()(world);
+    expect(Health.current[eid]).toBe(max + 9);
+  });
 
-      expect(Armor.base[eid]).toBe(BASE_STAT_VALUE + STAT_INCREASE_VALUE);
-      expect(Armor.current[eid]).toBe(BASE_STAT_VALUE + STAT_INCREASE_VALUE);
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-    });
+  it("updateUnitBaseStats upgrades living units of that type and future ones", () => {
+    const other = createUnitEntity(world, UnitName.Peasant, 50, 50);
+    const max = Health.max[eid];
+    const otherMax = Health.max[other];
 
-    it("does not error and removes the UpdateStatsRequest component if the entity doesn't have the stat", () => {
-      UpdateStatsRequest[eid] = { statUpdates: MOCK_STAT_UPDATE_INCREASE };
+    updateUnitBaseStats(world, UnitName.Skeleton, [
+      { name: StatName.MaxHealth, value: 5 },
+    ]);
+    statUpdate(world);
 
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(true);
+    expect(Health.max[eid]).toBe(max + 5);
+    expect(Health.current[eid]).toBe(max + 5);
+    expect(Health.max[other]).toBe(otherMax);
 
-      statUpdateSystem(world);
-
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-    });
-
-    it("handles multiple stat updates at once", () => {
-      Armor.base[eid] = BASE_STAT_VALUE;
-      Armor.current[eid] = BASE_STAT_VALUE;
-
-      UpdateStatsRequest[eid] = {
-        statUpdates: [
-          ...MOCK_STAT_UPDATE_INCREASE,
-          ...MOCK_STAT_UPDATE_INCREASE,
-        ],
-      };
-
-      statUpdateSystem(world);
-
-      expect(Armor.base[eid]).toBe(BASE_STAT_VALUE + STAT_INCREASE_VALUE * 2);
-      expect(Armor.current[eid]).toBe(
-        BASE_STAT_VALUE + STAT_INCREASE_VALUE * 2,
-      );
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-
-      addComponent(world, eid, UpdateStatsRequest);
-      UpdateStatsRequest[eid] = { statUpdates: MOCK_STAT_UPDATE_INCREASE };
-
-      statUpdateSystem(world);
-
-      expect(Armor.base[eid]).toBe(BASE_STAT_VALUE + STAT_INCREASE_VALUE * 3);
-      expect(Armor.current[eid]).toBe(
-        BASE_STAT_VALUE + STAT_INCREASE_VALUE * 3,
-      );
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-    });
-
-    it("handles multiple distinct stat updates at once", () => {
-      Armor.base[eid] = BASE_STAT_VALUE;
-      Armor.current[eid] = BASE_STAT_VALUE;
-
-      addComponent(world, eid, MaxHealth);
-      MaxHealth.base[eid] = BASE_STAT_VALUE;
-      MaxHealth.current[eid] = BASE_STAT_VALUE;
-
-      UpdateStatsRequest[eid] = {
-        statUpdates: [
-          ...MOCK_STAT_UPDATE_INCREASE,
-          { name: StatName.MaxHealth, value: STAT_INCREASE_VALUE },
-        ],
-      };
-
-      statUpdateSystem(world);
-
-      expect(Armor.base[eid]).toBe(BASE_STAT_VALUE + STAT_INCREASE_VALUE);
-      expect(Armor.current[eid]).toBe(BASE_STAT_VALUE + STAT_INCREASE_VALUE);
-      expect(MaxHealth.base[eid]).toBe(BASE_STAT_VALUE + STAT_INCREASE_VALUE);
-      expect(MaxHealth.current[eid]).toBe(
-        BASE_STAT_VALUE + STAT_INCREASE_VALUE,
-      );
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-    });
-
-    it("handles negative stat updates", () => {
-      Armor.base[eid] = BASE_STAT_VALUE;
-      Armor.current[eid] = BASE_STAT_VALUE;
-
-      UpdateStatsRequest[eid] = { statUpdates: MOCK_STAT_UPDATE_DECREASE };
-
-      statUpdateSystem(world);
-
-      expect(Armor.base[eid]).toBe(BASE_STAT_VALUE + STAT_DECREASE_VALUE);
-      expect(Armor.current[eid]).toBe(BASE_STAT_VALUE + STAT_DECREASE_VALUE);
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-    });
-
-    it("does not allow stats to fall below 0", () => {
-      Armor.base[eid] = 1;
-      Armor.base[eid] = 1;
-
-      UpdateStatsRequest[eid] = { statUpdates: MOCK_STAT_UPDATE_DECREASE };
-
-      statUpdateSystem(world);
-
-      expect(Armor.base[eid]).toBe(0);
-    });
-
-    it("handles positive and negative stat update requests", () => {
-      Armor.base[eid] = BASE_STAT_VALUE;
-      Armor.current[eid] = BASE_STAT_VALUE;
-
-      UpdateStatsRequest[eid] = {
-        statUpdates: [
-          ...MOCK_STAT_UPDATE_DECREASE,
-          ...MOCK_STAT_UPDATE_INCREASE,
-        ],
-      };
-
-      statUpdateSystem(world);
-
-      expect(Armor.base[eid]).toBe(
-        BASE_STAT_VALUE + STAT_INCREASE_VALUE + STAT_DECREASE_VALUE,
-      );
-      expect(Armor.current[eid]).toBe(
-        BASE_STAT_VALUE + STAT_INCREASE_VALUE + STAT_DECREASE_VALUE,
-      );
-      expect(hasComponent(world, eid, UpdateStatsRequest)).toBe(false);
-    });
+    const later = createUnitEntity(world, UnitName.Skeleton, 10, 10);
+    expect(Health.max[later]).toBe(max + 5);
+    expect(Health.current[later]).toBe(max + 5);
   });
 });
-*/

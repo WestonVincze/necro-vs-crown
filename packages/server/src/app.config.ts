@@ -14,7 +14,7 @@ import { GameLobby } from "./rooms/Lobby";
 
 const server = defineServer({
   rooms: {
-    my_room: defineRoom(VersusRoom),
+    versus: defineRoom(VersusRoom),
     lobby: defineRoom(GameLobby).enableRealtimeListing(),
     lobbies: defineRoom(LobbyRoom),
   },

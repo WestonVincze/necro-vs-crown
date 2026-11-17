@@ -1,60 +1,28 @@
+import { onSceneEnd } from "$game/sceneLifecycle";
 import { query } from "bitecs";
 import { type World, Input, Player } from "@necro-crown/shared";
-import {
-  createActiveActions,
-  type InputAction,
-  type action,
-} from "../../input";
+import type { Scene } from "phaser";
+import { createInputState, type InputState } from "../../input/InputState";
 
-const inputMap: InputAction = {
-  moveLeft: ["a"],
-  moveRight: ["d"],
-  moveUp: ["w"],
-  moveDown: ["s"],
-  castSpell: [" "],
-};
+/**
+ * Applies the local player's keyboard state to their [Input] (solo mode).
+ * In versus mode the same state is sent to the server instead.
+ */
+export const createInputHandlerSystem = (scene: Scene) => {
+  let state: InputState = { moveX: 0, moveY: 0, castingSpell: false };
 
-export const createInputHandlerSystem = () => {
-  const activeActions$ = createActiveActions(inputMap);
-  // TODO: reset active keys on focus out
-  let activeKeys: Partial<Record<action, boolean>> = {};
-  activeActions$.subscribe((activeActions) => (activeKeys = activeActions));
+  const subscription = createInputState().subscribe((next) => (state = next));
+  onSceneEnd(scene, () => subscription.unsubscribe());
 
   const inputQuery = (world: World) => query(world, [Input, Player]);
 
   return (world: World) => {
-    const entities = inputQuery(world);
-
-    for (let i in entities) {
-      const eid = entities[i];
-
-      if (activeKeys.castSpell) {
-        Input.castingSpell[eid] = 1;
-        // TODO: introduce a way to effect movement without modifying the input directly
-        Input.moveX[eid] = 0;
-        Input.moveY[eid] = 0;
-        continue;
-      } else {
-        Input.castingSpell[eid] = 0;
-      }
-
-      if (activeKeys.moveLeft) {
-        Input.moveX[eid] = -1;
-      } else if (activeKeys.moveRight) {
-        Input.moveX[eid] = 1;
-      } else {
-        Input.moveX[eid] = 0;
-      }
-
-      if (activeKeys.moveUp) {
-        Input.moveY[eid] = -1;
-      } else if (activeKeys.moveDown) {
-        Input.moveY[eid] = 1;
-      } else {
-        Input.moveY[eid] = 0;
-      }
+    for (const eid of inputQuery(world)) {
+      Input.castingSpell[eid] = state.castingSpell ? 1 : 0;
+      // casting roots the caster in place
+      Input.moveX[eid] = state.castingSpell ? 0 : state.moveX;
+      Input.moveY[eid] = state.castingSpell ? 0 : state.moveY;
     }
-
     return world;
   };
 };

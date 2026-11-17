@@ -1,5 +1,5 @@
 import { Subject } from "rxjs";
-import { Faction, type Vector2 } from "../types";
+import type { Faction, Vector2 } from "../types";
 
 export interface HitSplatEvent {
   amount: number;
@@ -16,9 +16,16 @@ export interface GameOverEvent {
 /**
  * Game Events class
  * * must not interact with ECS state *
- * Event bus that acts as the bridge between state and UI
+ * Per-world event bus: the bridge between the simulation and whatever is
+ * hosting it (the client forwards these into Svelte stores, the server
+ * broadcasts them to the room).
  */
 export class GameEvents {
   readonly hitSplat$ = new Subject<HitSplatEvent>();
   readonly gameOver$ = new Subject<GameOverEvent>();
+
+  destroy() {
+    this.hitSplat$.complete();
+    this.gameOver$.complete();
+  }
 }

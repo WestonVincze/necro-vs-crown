@@ -1,115 +1,145 @@
-import { Room, Client, CloseCode } from "colyseus";
-import {
-  addComponent,
-  addEntity,
-  createWorld,
-  getEntityComponents,
-  query,
-  removeEntity,
-} from "bitecs";
+import { Room, Client } from "colyseus";
+import { addComponent, addEntity, getEntityComponents, query } from "bitecs";
 import {
   createObserverSerializer,
   createSnapshotSerializer,
   createSoASerializer,
 } from "bitecs/serialization";
-import { Grid } from "pathfinding";
 import { staticGridData } from "../staticGridData";
 import {
   Faction,
-  Pipeline,
+  type Pipeline,
   UnitName,
   type World,
   createUnitEntity,
   Networked,
   networkSyncComponents,
   pipeline,
-  createSeparationForceSystem,
-  createMovementSystem,
-  createFollowTargetSystemNew,
-  createGridSystemNew,
-  createAssignFollowTargetSystem,
-  createTargetingSystem,
-  createCooldownSystem,
-  createCombatSystem,
-  createProjectileCollisionSystem,
-  createSpellcastingSystem,
-  createHealthSystem,
-  createDestroyAfterDelaySystem,
-  GameEvents,
-  HitSplatEvent,
+  createCoreSimulationSystems,
+  createTickSystems,
+  createDeathSystem,
+  createGameWorld,
+  destroyGameWorld,
+  stepWorldTime,
+  FIXED_TIMESTEP_MS,
+  TICK_INTERVAL_MS,
+  type HitSplatEvent,
   Input,
-  createSpellEffectSystem,
   createArcherTower,
   Cursor,
   getGridCellFromPosition,
   Position,
   GridCell,
   CrownStateStore,
-  Card,
+  type Card,
   CardData,
-  GameOverEvent,
+  type GameOverEvent,
+  type GameSettings,
   createBonesEntity,
   createPeasantHut,
+  clampToScreenSize,
+  UpgradeRounds,
 } from "@necro-crown/shared";
-import { createDeathSystem } from "../systems/DeathSystem";
-import { GameSettings } from "@necro-crown/shared/src/types";
-import { UpgradeManager } from "../managers/UpgradeManager";
+
 interface PlayerRecord {
   eid: number;
   faction: Faction;
-  status: "loading" | "ready" | "disconnected";
+  /**
+   * - loading: joined, still loading the game
+   * - ready: connected and in sync
+   * - disconnected: connection lost, may still come back
+   * - resyncing: reconnected, waiting for a fresh copy of the game state
+   */
+  status: "loading" | "ready" | "disconnected" | "resyncing";
 }
 
 type RoomSettings = {
   players: Record<string, Faction>;
 } & GameSettings;
 
+/** Everything that can hold the simulation still. The game runs only when none are active. */
+type PauseReason = "starting" | "upgrade" | "disconnect" | "gameOver";
+
+/** How often entity state is sent to clients (clients interpolate between sends). */
+const NETWORK_SEND_INTERVAL_MS = 50;
+/** Never simulate more than this many steps in one interval; excess time is dropped. */
+const MAX_STEPS_PER_INTERVAL = 5;
+const START_DELAY_MS = 2000;
+/** how long players have to pick an upgrade before one is picked for them */
+const UPGRADE_ROUND_DURATION_MS = 30000;
+/** how long a player has been gone before the others may choose to end the match */
+const RECONNECT_DECISION_DELAY_MS = 60000;
+/** with nobody left connected, how long the room waits for anyone to return */
+const ABANDONED_ROOM_TIMEOUT_MS = 120000;
+/** how long players have to finish joining and loading before the room gives up */
+const START_TIMEOUT_MS = 60000;
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const clampAxis = (value: unknown) =>
+  isFiniteNumber(value) ? Math.max(-1, Math.min(1, value)) : 0;
+
 export class VersusRoom extends Room {
   private world!: World;
 
   // serializers
-  private soaSerialize: (
+  private soaSerialize!: (
     selectedEntities: readonly number[] | number[],
   ) => ArrayBuffer;
   private observerSerializers: Map<string, () => ArrayBuffer> = new Map();
-  private snapshotSerializer: (
+  private snapshotSerializer!: (
     selectedEntities?: readonly number[] | number[],
   ) => ArrayBuffer;
 
   // player data
   private players: Map<string, PlayerRecord> = new Map();
-  private crownPlayer: Client;
-  private necroPlayer: Client;
-  private lobbyIdToFaction: Record<string, Faction>;
-  private startingHand: Partial<Record<UnitName, number>>;
-  private skeleMansCount: number;
+  private lobbyIdToFaction: Record<string, Faction> = {};
+  private settings!: RoomSettings;
 
   // systems
   private systems!: Pipeline;
   private tickSystems!: Pipeline;
 
-  private upgradeManager = new UpgradeManager();
+  private upgradeRounds = new UpgradeRounds({
+    durationMs: UPGRADE_ROUND_DURATION_MS,
+  });
 
   // card state
   private crownState = new CrownStateStore();
 
+  // game flow
+  private started = false;
+  private gameOver = false;
+  private pauseReasons = new Set<PauseReason>();
+  /** true when the simulation advanced since entity state was last sent */
+  private stateDirty = false;
+  /** the Crown's coin income only starts (and pauses/resumes) once the match is underway */
+  private crownClockRunning = false;
+  private startTimeout: NodeJS.Timeout | null = null;
+
+  // reconnection
+  /** sessionId -> the open invitation for that dropped player to come back */
+  private pendingReconnections = new Map<
+    string,
+    ReturnType<Room["allowReconnection"]>
+  >();
+  /** true once the connected players may choose to end the match */
+  private canEndForDisconnect = false;
+  private decisionTimeout: NodeJS.Timeout | null = null;
+  private abandonedTimeout: NodeJS.Timeout | null = null;
+
   maxClients = 2;
-  fixedTimeStep = 1000 / 60;
-  tickTimeStep = 200;
 
   onCreate(options: RoomSettings) {
-    this.world = createWorld();
-    this.world.time = { delta: 0, elapsed: 0, then: performance.now() };
-    this.world.grid = new Grid(staticGridData);
-    this.world.gameEvents = new GameEvents();
-    this.world.networkType = "networked";
-    this.world.unitUpgrades = options.statOverrides || {};
-    this.world.experience = 0;
-    this.world.paused = false;
+    this.settings = options;
+    this.lobbyIdToFaction = options.players ?? {};
 
-    this.lobbyIdToFaction = options.players;
-    this.startingHand = options.startingCards;
-    this.skeleMansCount = options.skeleMansCount;
+    this.world = createGameWorld({
+      networkType: "networked",
+      gridData: staticGridData,
+      unitUpgrades: options.statOverrides || {},
+    });
 
     this.soaSerialize = createSoASerializer(networkSyncComponents);
     this.snapshotSerializer = createSnapshotSerializer(
@@ -118,47 +148,41 @@ export class VersusRoom extends Room {
     );
 
     this.systems = pipeline([
-      createGridSystemNew(this.world),
-      createFollowTargetSystemNew(this.world),
-      createSeparationForceSystem(),
-      createMovementSystem(),
-      createCooldownSystem(),
-      createCombatSystem(),
-      createProjectileCollisionSystem(),
-      createCooldownSystem(),
-      createSpellcastingSystem(),
-      createSpellEffectSystem(this.world),
-      createHealthSystem(),
-      createDestroyAfterDelaySystem(),
-      createDeathSystem(this.world),
-      // createTimeSystem(),
+      ...createCoreSimulationSystems(this.world),
+      createDeathSystem(this.world, { crownRemains: "bones" }),
     ]);
 
-    this.tickSystems = pipeline([
-      createTargetingSystem(),
-      createAssignFollowTargetSystem(),
-    ]);
+    this.tickSystems = pipeline(createTickSystems());
 
     this.world.gameEvents.hitSplat$.subscribe((e: HitSplatEvent) => {
       this.broadcast("hitsplat", e);
     });
 
-    this.world.gameEvents.gameOver$.subscribe((e: GameOverEvent) => {
-      this.pauseGame();
-      this.broadcast("gameOver", e);
-    });
+    this.world.gameEvents.gameOver$.subscribe((e: GameOverEvent) =>
+      this.endGame(e.winner),
+    );
 
+    this.registerMessageHandlers();
+
+    // don't keep a room alive forever if a player never finishes joining
+    this.startTimeout = setTimeout(() => {
+      if (!this.started) this.disconnect();
+    }, START_TIMEOUT_MS);
+  }
+
+  private registerMessageHandlers() {
     this.onMessage(
       "play_card",
-      (
-        client,
-        { id, xPos, yPos }: { id: number; xPos: number; yPos: number },
-      ) => {
-        const { faction } = this.players.get(client.sessionId);
-        if (faction !== Faction.Crown) {
-          console.error(
-            `Client ${client.sessionId} is not permitted to send message 'play_card'`,
-          );
+      (client, message: { id?: number; xPos?: number; yPos?: number }) => {
+        const player = this.getActivePlayer(client, Faction.Crown);
+        if (!player || this.isPaused) return;
+
+        const { id, xPos, yPos } = message ?? {};
+        if (
+          !isFiniteNumber(id) ||
+          !isFiniteNumber(xPos) ||
+          !isFiniteNumber(yPos)
+        ) {
           return;
         }
 
@@ -167,7 +191,6 @@ export class VersusRoom extends Room {
         });
 
         if (!success) {
-          // TODO: listen for this event in client
           client.send("play_card:rejected", { cardId: id });
         }
       },
@@ -175,212 +198,342 @@ export class VersusRoom extends Room {
 
     this.onMessage(
       "set_cursor_waypoint",
-      (client, { x, y }: { x: number; y: number }) => {
-        const { faction } = this.players.get(client.sessionId);
-        if (faction !== Faction.Necro) {
-          console.error(
-            `Client ${client.sessionId} is not permitted to send message 'set_cursor_waypoint'`,
-          );
-          return;
-        }
+      (client, message: { x?: number; y?: number }) => {
+        if (!this.getActivePlayer(client, Faction.Necro)) return;
+
+        const { x, y } = message ?? {};
+        if (!isFiniteNumber(x) || !isFiniteNumber(y)) return;
+
         const [cursorEid] = query(this.world, [Cursor]);
-        Position.x[cursorEid] = x;
-        Position.y[cursorEid] = y;
-        const gridCellPosition = getGridCellFromPosition({ x, y });
+        if (cursorEid === undefined) return;
+
+        const position = clampToScreenSize({ x, y });
+        Position.x[cursorEid] = position.x;
+        Position.y[cursorEid] = position.y;
+        const gridCellPosition = getGridCellFromPosition(position);
         GridCell.x[cursorEid] = gridCellPosition.x;
         GridCell.y[cursorEid] = gridCellPosition.y;
       },
     );
 
-    this.onMessage("key_inputs", (client, keys) => {
-      const player = this.players.get(client.sessionId);
-      if (player.faction !== Faction.Necro) {
-        console.error(
-          `Client ${client.sessionId} is not permitted to send message 'set_cursor_waypoint'`,
-        );
-        return;
-      }
-      Input.castingSpell[player.eid] = keys.castingSpell ? 1 : 0;
-      Input.moveX[player.eid] = keys.moveX;
-      Input.moveY[player.eid] = keys.moveY;
-    });
+    this.onMessage(
+      "key_inputs",
+      (
+        client,
+        keys: { moveX?: number; moveY?: number; castingSpell?: boolean },
+      ) => {
+        const player = this.getActivePlayer(client, Faction.Necro);
+        if (!player) return;
 
-    this.onMessage("type", (client, message) => {
-      //
-      // handle "type" message
-      //
-    });
+        const casting = Boolean(keys?.castingSpell);
+        Input.castingSpell[player.eid] = casting ? 1 : 0;
+        // casting roots the caster in place (same rule as solo mode)
+        Input.moveX[player.eid] = casting ? 0 : clampAxis(keys?.moveX);
+        Input.moveY[player.eid] = casting ? 0 : clampAxis(keys?.moveY);
+      },
+    );
 
-    this.onMessage("upgrade:selected", (client, { optionId }) => {
-      this.upgradeManager.recordSelection(client.sessionId, optionId);
-    });
+    this.onMessage(
+      "upgrade:selected",
+      (client, message: { optionId?: string }) => {
+        if (typeof message?.optionId !== "string") return;
+        this.upgradeRounds.select(client.sessionId, message.optionId);
+      },
+    );
 
-    this.onMessage("debug:snapshot-request", (client, { eid }) => {
-      const snapshot = eid
+    this.onMessage("debug:snapshot-request", (client, message) => {
+      if (process.env.NODE_ENV === "production") return;
+      const eid = message?.eid;
+      const snapshot = isFiniteNumber(eid)
         ? this.getEntitySnapshot(eid)
         : this.snapshotSerializer();
       client.send("debug:snapshot", snapshot);
     });
 
-    this.onMessage("loaded", (client) => {
-      const player = this.players.get(client.sessionId);
-      if (!player) return;
+    // a connected player gives up waiting for a dropped one: they win by forfeit
+    this.onMessage("disconnect:end_game", (client) => {
+      if (!this.canDecideForDisconnect(client)) return;
+      this.stopWaitingForReconnections();
+    });
 
-      player.status = "ready";
-      if (player.faction === Faction.Necro) {
-        this.necroPlayer = client;
-        player.eid = createUnitEntity(
-          this.world,
-          UnitName.Necromancer,
-          0,
-          1600,
-        );
+    // ...or decides to give them another minute
+    this.onMessage("disconnect:keep_waiting", (client) => {
+      if (!this.canDecideForDisconnect(client)) return;
+      this.startDecisionTimer();
+    });
 
-        const cursorEid = addEntity(this.world);
-        addComponent(this.world, cursorEid, Cursor);
-        addComponent(this.world, cursorEid, Position);
-        addComponent(this.world, cursorEid, GridCell);
+    this.onMessage("loaded", (client) => this.handlePlayerLoaded(client));
+  }
 
-        // create some skele mans
-        for (let i = 0; i < this.skeleMansCount; i++) {
-          createBonesEntity(
-            this.world,
-            Math.random() * 400 - 200,
-            Math.random() * 200 + 1600,
-          );
-        }
-      } else if (player.faction === Faction.Crown) {
-        this.crownPlayer = client;
+  /** Returns the sender's record only if they are a started game's player of `faction`. */
+  private getActivePlayer(client: Client, faction: Faction) {
+    const player = this.players.get(client.sessionId);
+    if (!player || player.faction !== faction) return null;
+    if (!this.started || this.gameOver) return null;
+    return player;
+  }
 
-        // represents crown player
-        player.eid = createArcherTower(this.world, 75, -1550);
+  private getClientByFaction(faction: Faction): Client | undefined {
+    for (const [sessionId, player] of this.players) {
+      if (player.faction !== faction || player.status !== "ready") continue;
+      return this.clients.getById(sessionId);
+    }
+    return undefined;
+  }
 
-        // create some peasant huts (TODO: position initialization to sprite map)
-        createPeasantHut(this.world, -400, 1000);
-        createPeasantHut(this.world, 800, 500);
-        createPeasantHut(this.world, -80, -300);
-        createPeasantHut(this.world, 500, -1000);
-        createPeasantHut(this.world, -900, -1100);
+  private handlePlayerLoaded(client: Client) {
+    const player = this.players.get(client.sessionId);
+    if (!player) return;
 
-        // initialize crown state
-        const cards: Card[] = [];
-        if (options.crownConfig) {
-          this.crownState.updateConfig(options.crownConfig);
-        }
-        Object.keys(this.startingHand).forEach((entry) => {
-          const name = entry as UnitName;
-          for (let i = 0; i < this.startingHand[name]; i++) {
-            cards.push({
-              id: cards.length,
-              name,
-              cost: CardData[name].cost,
-            });
-          }
-        });
-        this.crownState.addCards(cards);
-        this.crownState.drawCard();
-        this.crownState.drawCard();
-        this.crownState.drawCard();
-        this.crownState.drawCard();
+    // a reconnected client has rebuilt its game and needs the current state
+    if (player.status === "resyncing") {
+      this.resyncPlayer(client, player);
+      return;
+    }
 
-        this.crownState.hand$.subscribe((hand) => {
-          this.crownPlayer?.send("hand:update", { hand });
-        });
+    // ignore repeated "loaded" messages
+    if (player.status !== "loading") return;
 
-        this.crownState.discard$.subscribe((discard) => {
-          this.crownPlayer?.send("discard:update", { discard });
-        });
+    player.status = "ready";
 
-        this.crownState.coins$.subscribe((coins) => {
-          this.crownPlayer?.send("coins:update", { coins });
-        });
+    if (player.faction === Faction.Necro) {
+      this.initializeNecro(player);
+    } else if (player.faction === Faction.Crown) {
+      this.initializeCrown(player);
+    }
+
+    this.tryStartGame();
+  }
+
+  private initializeNecro(player: PlayerRecord) {
+    player.eid = createUnitEntity(this.world, UnitName.Necromancer, 0, 1600);
+
+    const cursorEid = addEntity(this.world);
+    addComponent(this.world, cursorEid, Cursor);
+    addComponent(this.world, cursorEid, Position);
+    addComponent(this.world, cursorEid, GridCell);
+
+    const bonesCount = Math.max(
+      0,
+      Math.min(50, this.settings.skeleMansCount ?? 0),
+    );
+    for (let i = 0; i < bonesCount; i++) {
+      createBonesEntity(
+        this.world,
+        Math.random() * 400 - 200,
+        Math.random() * 200 + 1600,
+      );
+    }
+  }
+
+  private initializeCrown(player: PlayerRecord) {
+    // represents crown player
+    player.eid = createArcherTower(this.world, 75, -1550);
+
+    // create some peasant huts (TODO: position initialization to sprite map)
+    createPeasantHut(this.world, -400, 1000);
+    createPeasantHut(this.world, 800, 500);
+    createPeasantHut(this.world, -80, -300);
+    createPeasantHut(this.world, 500, -1000);
+    createPeasantHut(this.world, -900, -1100);
+
+    if (this.settings.crownConfig) {
+      this.crownState.updateConfig(this.settings.crownConfig);
+    }
+
+    const cards: Card[] = [];
+    const startingCards = this.settings.startingCards ?? {};
+    for (const entry of Object.keys(startingCards)) {
+      const name = entry as UnitName;
+      if (!CardData[name]) continue;
+      for (let i = 0; i < (startingCards[name] ?? 0); i++) {
+        cards.push({ id: cards.length, name, cost: CardData[name].cost });
       }
+    }
+    this.crownState.addCards(cards);
+    for (let i = 0; i < 4; i++) this.crownState.drawCard();
 
-      const allLoaded = [...this.players.values()].every(
-        (p) => p.status === "ready",
-      );
-      if (!allLoaded) return;
-
-      // initial state sync
-      const snapshot = this.snapshotSerializer();
-      for (const c of this.clients) {
-        c.send("snapshot", snapshot);
-      }
-
-      // create new observers serializer for clients
-      this.observerSerializers.set(
-        this.necroPlayer.sessionId,
-        createObserverSerializer(this.world, Networked, networkSyncComponents),
-      );
-      this.observerSerializers.set(
-        this.crownPlayer.sessionId,
-        createObserverSerializer(this.world, Networked, networkSyncComponents),
-      );
-
-      // start game loop
-      let elapsedTime = 0;
-      let timeSinceLastTick = 0;
-      this.pauseGame();
-      setTimeout(() => {
-        console.log("starting game");
-        this.crownState.start();
-        this.world.paused = false;
-      }, 2000);
-      this.setSimulationInterval((deltaTime) => {
-        if (!this.world.paused) {
-          const expToUpgrade = this.upgradeManager.getExpToNextUpgrade();
-          if (this.world.experience > expToUpgrade) {
-            this.world.experience -= expToUpgrade;
-            this.upgradeManager.startUpgradeRound(
-              this.world,
-              this,
-              () => this.pauseGame(),
-              () => this.resumeGame(),
-              (card: Card) => this.crownState.addCards([card]),
-            );
-          }
-          elapsedTime += deltaTime;
-          timeSinceLastTick += deltaTime;
-
-          while (timeSinceLastTick >= this.tickTimeStep) {
-            timeSinceLastTick -= this.tickTimeStep;
-            this.tickSystems(this.world);
-          }
-          while (elapsedTime >= this.fixedTimeStep) {
-            elapsedTime -= this.fixedTimeStep;
-            this.world.time.delta = elapsedTime;
-            this.fixedUpdate(this.fixedTimeStep);
-          }
-        }
-
-        // get updates to component values
-        const soaUpdates = this.soaSerialize(
-          query(this.world, [Networked]) as readonly number[],
-        );
-        this.broadcast("soaUpdates", soaUpdates);
-
-        // get updates for add/remove entities & components for the client
-        for (const [sessionId, serializer] of this.observerSerializers) {
-          const updates = serializer();
-          if (updates.byteLength > 0) {
-            const client = this.clients.getById(sessionId);
-            if (client) {
-              client.send("observerUpdates", updates);
-            }
-          }
-        }
+    this.crownState.hand$.subscribe((hand) => {
+      this.getClientByFaction(Faction.Crown)?.send("hand:update", { hand });
+    });
+    this.crownState.discard$.subscribe((discard) => {
+      this.getClientByFaction(Faction.Crown)?.send("discard:update", {
+        discard,
       });
+    });
+    this.crownState.coins$.subscribe((coins) => {
+      this.getClientByFaction(Faction.Crown)?.send("coins:update", { coins });
     });
   }
 
-  pauseGame() {
-    this.world.paused = true;
-    this.crownState.pause();
+  /** Starts the match once both factions are present and loaded. */
+  private tryStartGame() {
+    if (this.started) return;
+
+    const players = [...this.players.values()];
+    const hasBothFactions =
+      players.some((p) => p.faction === Faction.Necro) &&
+      players.some((p) => p.faction === Faction.Crown);
+    if (!hasBothFactions || !players.every((p) => p.status === "ready")) return;
+
+    this.started = true;
+
+    // initial state sync
+    const snapshot = this.snapshotSerializer();
+    for (const client of this.clients) {
+      client.send("snapshot", snapshot);
+    }
+
+    // each client gets its own stream of structural changes (entities/components added or removed)
+    for (const sessionId of this.players.keys()) {
+      this.observerSerializers.set(
+        sessionId,
+        createObserverSerializer(this.world, Networked, networkSyncComponents),
+      );
+    }
+
+    this.pause("starting");
+    let startDelayRemaining = START_DELAY_MS;
+
+    let stepAccumulator = 0;
+    let tickAccumulator = 0;
+    let sendAccumulator = 0;
+
+    this.setSimulationInterval((deltaTime) => {
+      if (startDelayRemaining > 0) {
+        startDelayRemaining -= deltaTime;
+        if (startDelayRemaining <= 0) {
+          this.crownState.start();
+          this.crownClockRunning = true;
+          this.resume("starting");
+          // another pause (e.g. a dropped player) may still be in effect
+          if (this.isPaused) this.crownState.pause();
+        }
+      }
+
+      if (!this.isPaused) {
+        this.checkForUpgradeRound();
+      }
+
+      if (!this.isPaused) {
+        stepAccumulator = Math.min(
+          stepAccumulator + deltaTime,
+          MAX_STEPS_PER_INTERVAL * FIXED_TIMESTEP_MS,
+        );
+
+        while (stepAccumulator >= FIXED_TIMESTEP_MS && !this.isPaused) {
+          stepAccumulator -= FIXED_TIMESTEP_MS;
+          stepWorldTime(this.world, FIXED_TIMESTEP_MS);
+
+          tickAccumulator += FIXED_TIMESTEP_MS;
+          if (tickAccumulator >= TICK_INTERVAL_MS) {
+            tickAccumulator -= TICK_INTERVAL_MS;
+            this.tickSystems(this.world);
+          }
+
+          this.systems(this.world);
+          this.stateDirty = true;
+        }
+      }
+
+      sendAccumulator += deltaTime;
+      if (sendAccumulator >= NETWORK_SEND_INTERVAL_MS) {
+        sendAccumulator %= NETWORK_SEND_INTERVAL_MS;
+        this.sendStateUpdates();
+      }
+    }, FIXED_TIMESTEP_MS);
   }
 
-  resumeGame() {
-    this.world.paused = false;
-    this.crownState.resume();
+  private sendStateUpdates() {
+    // Structural changes go first: component values for an entity the client
+    // has not been told about yet would be written to the wrong local entity.
+    for (const [sessionId, serializer] of this.observerSerializers) {
+      // a dropped player's changes stay queued until they reconnect
+      if (this.players.get(sessionId)?.status !== "ready") continue;
+      const client = this.clients.getById(sessionId);
+      if (!client) continue;
+
+      const updates = serializer();
+      if (updates.byteLength > 0) {
+        client.send("observerUpdates", updates);
+      }
+    }
+
+    // nothing moves while paused, so there is nothing new to send
+    if (!this.stateDirty) return;
+    this.stateDirty = false;
+
+    const soaUpdates = this.soaSerialize(
+      query(this.world, [Networked]) as readonly number[],
+    );
+    // only to players in sync: values for entities a client does not know
+    // about yet would be written to the wrong local entity
+    for (const [sessionId, player] of this.players) {
+      if (player.status !== "ready") continue;
+      this.clients.getById(sessionId)?.send("soaUpdates", soaUpdates);
+    }
+  }
+
+  /** Holds the match for an upgrade round whenever the experience pool can pay for one. */
+  private checkForUpgradeRound() {
+    if (!this.upgradeRounds.tryPayForRound(this.world)) return;
+
+    const participants = new Map<string, Faction>();
+    for (const [sessionId, player] of this.players) {
+      participants.set(sessionId, player.faction);
+    }
+
+    this.pause("upgrade");
+    this.upgradeRounds
+      .start({
+        world: this.world,
+        participants,
+        onOffer: (offer) => this.broadcast("upgrade:start", offer),
+        addCard: (card: Card) => this.crownState.addCards([card]),
+      })
+      .then(() => this.broadcast("upgrade:complete"))
+      .catch((error) => console.error("Upgrade round failed:", error))
+      .finally(() => this.resume("upgrade"));
+  }
+
+  private get isPaused() {
+    return this.pauseReasons.size > 0;
+  }
+
+  private pause(reason: PauseReason) {
+    this.pauseReasons.add(reason);
+    this.syncPauseState();
+  }
+
+  private resume(reason: PauseReason) {
+    this.pauseReasons.delete(reason);
+    this.syncPauseState();
+  }
+
+  private syncPauseState() {
+    const paused = this.isPaused;
+    if (this.world.paused === paused) return;
+
+    this.world.paused = paused;
+    if (!this.crownClockRunning) return;
+    if (paused) {
+      this.crownState.pause();
+    } else {
+      this.crownState.resume();
+    }
+  }
+
+  private endGame(winner: Faction, reason: "defeat" | "forfeit" = "defeat") {
+    if (this.gameOver) return;
+    this.gameOver = true;
+    this.pause("gameOver");
+    this.upgradeRounds.dispose();
+    this.stopWaitingForReconnections();
+    this.broadcast("gameOver", {
+      winner,
+      time: this.world.time.elapsed,
+      reason,
+    });
   }
 
   getEntitySnapshot(eid: number) {
@@ -392,7 +545,10 @@ export class VersusRoom extends Room {
   }
 
   onJoin(client: Client, options: { lobbySessionId: string }) {
-    const faction = this.lobbyIdToFaction[options.lobbySessionId];
+    const faction = this.lobbyIdToFaction[options?.lobbySessionId];
+    if (faction === undefined) {
+      throw new Error("Unknown lobby session.");
+    }
 
     this.players.set(client.sessionId, {
       eid: 0,
@@ -403,23 +559,146 @@ export class VersusRoom extends Room {
     client.send("session:init", { faction });
   }
 
-  onLeave(client: Client, code: CloseCode) {
-    console.log(client.sessionId, "left!");
-
+  /**
+   * The connection was lost unexpectedly: hold the match and keep the seat
+   * open. The seat stays open until the player returns or the others decide
+   * to end the match.
+   */
+  onDrop(client: Client) {
     const player = this.players.get(client.sessionId);
-    if (player) {
-      removeEntity(this.world, player.eid);
-      this.players.delete(client.sessionId);
+    if (!player || !this.started || this.gameOver) return;
+
+    player.status = "disconnected";
+    this.pause("disconnect");
+    const reconnection = this.allowReconnection(client, "manual");
+    // a refused or closed seat is handled in onLeave, not here
+    reconnection.catch(() => {});
+    this.pendingReconnections.set(client.sessionId, reconnection);
+
+    this.broadcast("player:dropped", { faction: player.faction });
+
+    // the minute is counted from the first drop
+    if (!this.decisionTimeout && !this.canEndForDisconnect) {
+      this.startDecisionTimer();
+    }
+
+    const anyoneConnected = [...this.players.values()].some(
+      (p) => p.status !== "disconnected",
+    );
+    if (!anyoneConnected && !this.abandonedTimeout) {
+      this.abandonedTimeout = setTimeout(
+        () => this.stopWaitingForReconnections(),
+        ABANDONED_ROOM_TIMEOUT_MS,
+      );
+    }
+  }
+
+  /** The player is back, but the match stays on hold until their game is rebuilt (see resyncPlayer). */
+  onReconnect(client: Client) {
+    const player = this.players.get(client.sessionId);
+    if (!player) return;
+
+    player.status = "resyncing";
+    this.pendingReconnections.delete(client.sessionId);
+
+    if (this.abandonedTimeout) clearTimeout(this.abandonedTimeout);
+    this.abandonedTimeout = null;
+  }
+
+  /** Sends a reconnected player everything needed to rebuild the match, then lets it continue. */
+  private resyncPlayer(client: Client, player: PlayerRecord) {
+    client.send("snapshot", this.snapshotSerializer());
+    this.observerSerializers.set(
+      client.sessionId,
+      createObserverSerializer(this.world, Networked, networkSyncComponents),
+    );
+
+    if (player.faction === Faction.Crown) {
+      const { hand, discard, coins } = this.crownState.getState();
+      client.send("hand:update", { hand });
+      client.send("discard:update", { discard });
+      client.send("coins:update", { coins });
+    }
+
+    const offer = this.upgradeRounds.getPendingOffer(client.sessionId);
+    if (offer) client.send("upgrade:start", offer);
+
+    player.status = "ready";
+    this.broadcast("player:reconnected", { faction: player.faction });
+
+    const stillMissing = [...this.players.values()].filter(
+      (p) => p.status === "disconnected" || p.status === "resyncing",
+    );
+    if (stillMissing.length === 0) {
+      this.clearDecisionTimer();
+      this.resume("disconnect");
+      return;
+    }
+
+    // someone else is still gone: bring this player up to date on the wait
+    for (const missing of stillMissing) {
+      client.send("player:dropped", { faction: missing.faction });
+    }
+    if (this.canEndForDisconnect) client.send("player:drop_timeout");
+  }
+
+  /** (Re)starts the minute after which connected players may end the match. */
+  private startDecisionTimer() {
+    this.clearDecisionTimer();
+    this.decisionTimeout = setTimeout(() => {
+      this.decisionTimeout = null;
+      this.canEndForDisconnect = true;
+      this.broadcast("player:drop_timeout");
+    }, RECONNECT_DECISION_DELAY_MS);
+  }
+
+  private clearDecisionTimer() {
+    if (this.decisionTimeout) clearTimeout(this.decisionTimeout);
+    this.decisionTimeout = null;
+    this.canEndForDisconnect = false;
+  }
+
+  private canDecideForDisconnect(client: Client) {
+    return (
+      this.canEndForDisconnect &&
+      !this.gameOver &&
+      this.players.get(client.sessionId)?.status === "ready"
+    );
+  }
+
+  /** Closes every open seat. Each dropped player then leaves for good (see onLeave). */
+  private stopWaitingForReconnections() {
+    this.clearDecisionTimer();
+    if (this.abandonedTimeout) clearTimeout(this.abandonedTimeout);
+    this.abandonedTimeout = null;
+
+    const pending = [...this.pendingReconnections.values()];
+    this.pendingReconnections.clear();
+    for (const reconnection of pending) reconnection.reject?.(false);
+  }
+
+  /** The player is gone for good (left on purpose or failed to reconnect). */
+  onLeave(client: Client) {
+    const player = this.players.get(client.sessionId);
+    if (!player) return;
+
+    this.players.delete(client.sessionId);
+    this.observerSerializers.delete(client.sessionId);
+    this.pendingReconnections.delete(client.sessionId);
+
+    // a match cannot continue (or start) without both players
+    if (!this.gameOver) {
+      const winner =
+        player.faction === Faction.Necro ? Faction.Crown : Faction.Necro;
+      this.endGame(winner, "forfeit");
     }
   }
 
   onDispose() {
-    console.log("room", this.roomId, "disposing...");
+    if (this.startTimeout) clearTimeout(this.startTimeout);
+    this.stopWaitingForReconnections();
+    this.upgradeRounds.dispose();
     this.crownState.destroy();
-  }
-
-  fixedUpdate(deltaTime: number) {
-    // run system pipeline
-    this.systems(this.world);
+    destroyGameWorld(this.world);
   }
 }

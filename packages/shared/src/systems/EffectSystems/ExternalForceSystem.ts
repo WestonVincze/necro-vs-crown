@@ -1,3 +1,4 @@
+import type { World } from "../../types";
 import { hasComponent, query } from "bitecs";
 import { ExternalForce, Position, Transform } from "../../components";
 import { clampToScreenSize } from "../../utils";

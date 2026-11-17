@@ -14,9 +14,7 @@ import {
   Inventory,
   GridCell,
   Spell,
-  AI,
   RangedUnit,
-  Level,
   UnitMeta,
   Player,
   ExpReward,
@@ -33,16 +31,13 @@ import {
   SpriteType,
   StatName,
   SpriteTexture,
-  AIState,
-  AIType,
   Faction,
-  UnitData,
+  type UnitData,
   UnitName,
   type Stats,
   type World,
 } from "../types";
 import { Units } from "../data";
-import { BASE_EXP } from "../constants";
 import { ProjectileName } from "./Projectiles";
 import {
   getStatComponentByName,
@@ -77,20 +72,12 @@ export const createUnitEntity = (
   UnitMeta.name[eid] = name;
 
   if (name !== UnitName.Necromancer) {
-    addComponent(world, eid, AI);
-    AI.state[eid] = AIState.IDLE;
-    AI.type[eid] = AIType.MELEE;
     addComponent(world, eid, Behavior);
     Behavior.type[eid] = Behaviors.AutoTarget;
     Behavior.chaseRange[eid] = 0;
     // TODO: add items from drop table
     addComponent(world, eid, ItemDrops);
   } else {
-    addComponent(world, eid, Player);
-    addComponent(world, eid, Level);
-    Level.currentLevel[eid] = 0;
-    Level.currentExp[eid] = 0;
-    Level.expToNextLevel[eid] = BASE_EXP;
     addComponent(world, eid, Player);
     addComponent(world, eid, Spell);
     Spell.state[eid] = SpellState.Ready;

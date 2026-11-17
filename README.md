@@ -26,6 +26,26 @@ pnpm run dev
 
 Open a browser and navigate to [http://localhost:7373]()
 
+Start the multiplayer server (needed for versus mode)
+
+```bash
+pnpm run server:start
+```
+
+The client reads the server address from `packages/client/.env.local`:
+
+```
+VITE_SERVER_URI=ws://localhost:2567
+```
+
+## Checks
+
+```bash
+pnpm run test       # unit tests (shared package)
+pnpm run typecheck  # type-checks shared, server and client
+pnpm run check      # both of the above
+```
+
 ## Testing
 
 There are unit tests for systems within the shared package, which contains the core of the game logic.

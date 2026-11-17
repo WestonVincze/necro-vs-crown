@@ -1,6 +1,6 @@
-import { addComponent, addEntity, createWorld } from "bitecs";
+import { onSceneEnd } from "$game/sceneLifecycle";
+import { addComponent, addEntity } from "bitecs";
 import { GameObjects, Scene } from "phaser";
-import { Grid } from "pathfinding";
 import {
   type System,
   Player,
@@ -11,13 +11,10 @@ import {
   Behaviors,
   createTargetSpawnerEntity,
   UnitName,
-  Level,
   CoinAccumulator,
   Coin,
   createDeathSystem,
-  GameEvents,
   type Pipeline,
-  BASE_EXP,
   type World,
   profiler,
   Position,
@@ -26,40 +23,39 @@ import {
   getGridCellFromPosition,
   CrownStateStore,
   generateMockCards,
-  createEmitUpgradeRequestEventSystem,
-  createUpgradeSelectionSystem,
-  createHandleUpgradeSelectEventSystem,
-  createLevelUpSystem,
   createUnitSpawnerSystem,
-  createSeparationForceSystem,
-  createMovementSystem,
-  createCooldownSystem,
-  createCombatSystem,
-  createProjectileCollisionSystem,
-  createSpellcastingSystem,
-  createSpellEffectSystem,
-  createStatUpdateSystem,
-  createHealthSystem,
-  createDestroyAfterDelaySystem,
+  createCoreSimulationSystems,
+  createTickSystems,
+  createGameWorld,
+  destroyGameWorld,
+  stepWorldTime,
+  FIXED_TIMESTEP_MS,
+  TICK_INTERVAL_MS,
   pipeline,
-  updateWorldTime,
+  UpgradeRounds,
+  type Card,
 } from "@necro-crown/shared";
 import {
   createInputHandlerSystem,
   createHitSplatSystem,
-  createGridSystem,
-  createFollowTargetSystem,
   createDrawCollisionSystem,
   createSpriteSystem,
   createDrawSpellEffectSystem,
   createHealthBarSystem,
+  createPathDebugDrawer,
 } from "$game/systems";
-import { GameState } from "$game/managers";
-import { buildTickPipeline } from "$game/pipelines";
+import {
+  bindWorldEventsToStores,
+  installDebugToggle,
+} from "$game/GameEventBridge";
 import { crownClientState } from "$game/Crown";
+import { isDebugMode, pendingUpgrade } from "../../stores/GameEventStore";
 import { buildTileMap } from "../../helpers/TileMap";
 import { initializeCrownControls } from "../../input/CrownControls";
 import { initializeNecroMouseControls } from "../../input/NecroMouseControls";
+
+/** Never simulate more than this many steps in one frame; excess time is dropped. */
+const MAX_STEPS_PER_FRAME = 5;
 
 export class SoloModeScene extends Scene {
   private playerType!: Faction;
@@ -68,12 +64,20 @@ export class SoloModeScene extends Scene {
 
   private initializeEntities: () => void = () => {};
 
-  // system references
+  /** gameplay: advances in fixed steps */
+  private simulationSystems!: Pipeline;
+  /** low-frequency gameplay (targeting) */
   private tickSystems!: Pipeline;
-  private physicsSystems!: Pipeline;
+  /** drawing: runs once per rendered frame */
+  private renderSystems!: Pipeline;
 
   private spriteMap = new Map<number, GameObjects.Sprite | GameObjects.Rope>();
-  private timeSinceLastTick: number = 0;
+  private stepAccumulator = 0;
+  private tickAccumulator = 0;
+
+  /** solo rounds have a single participant (the player) and no time limit */
+  private upgradeRounds!: UpgradeRounds;
+  private crownState: CrownStateStore | null = null;
 
   constructor() {
     super("SoloModeScene");
@@ -85,50 +89,22 @@ export class SoloModeScene extends Scene {
   }
 
   create() {
-    // instantiate world
-    this.world = createWorld();
-    this.world.time = { delta: 0, elapsed: 0, then: performance.now() };
-    this.world.gameEvents = new GameEvents();
-    this.world.networkType = "offline";
-    this.world.unitUpgrades = {};
-    // this.world.experience = 0; // not yet used
+    this.spriteMap = new Map();
+    this.stepAccumulator = 0;
+    this.tickAccumulator = 0;
 
-    // create base systems
-    let physicsSystems: { pre: System[]; post: System[] } = {
+    this.upgradeRounds = new UpgradeRounds();
+    this.crownState = null;
+
+    const { gridData } = buildTileMap(this);
+
+    this.world = createGameWorld({ networkType: "offline", gridData });
+
+    // mode specific systems that run before / after the core simulation
+    let modeSystems: { pre: System[]; post: System[] } = {
       pre: [],
       post: [],
     };
-
-    /* 
-    const { gui } = GameState;
-
-    const main = gui.addFolder("Main Camera");
-    main.add(this.camera, "scrollX").listen();
-    main.add(this.camera, "scrollY").listen();
-
-    const entityData = gui.addFolder("Entity Data");
-    const entityMethods = {
-      printEntities: () => console.log(getAllEntities(this.world)),
-      printComponents: () =>
-        getAllEntities(this.world).forEach((eid) =>
-          console.log(getEntityComponents(this.world, eid)),
-        ),
-    };
-    entityData.add(entityMethods, "printEntities").name("Print Entities");
-    entityData
-      .add(entityMethods, "printComponents")
-      .name("Print Entity Components");
-    */
-
-    /** Add global debug functions */
-    /*
-    (window as any).getEntities = () => getAllEntities(this.world);
-    (window as any).getEntityComponents = (eid: number) => getEntityComponents(this.world, eid);
-    */
-
-    const { gridData, map } = buildTileMap(this);
-
-    this.world.grid = new Grid(gridData);
 
     // Faction specific configurations
     switch (this.playerType) {
@@ -137,10 +113,6 @@ export class SoloModeScene extends Scene {
           // create player
           const crown = addEntity(this.world);
           addComponent(this.world, crown, Player);
-          addComponent(this.world, crown, Level);
-          Level.currentLevel[crown] = 0;
-          Level.currentExp[crown] = 0;
-          Level.expToNextLevel[crown] = BASE_EXP;
           addComponent(this.world, crown, Coin);
           addComponent(this.world, crown, CoinAccumulator);
           Coin.current[crown] = 0;
@@ -160,15 +132,14 @@ export class SoloModeScene extends Scene {
             Behavior.type[eid] = Behaviors.AutoTarget;
           }
         };
-        // system overrides
-        physicsSystems.pre = [
-          createGridSystem(this.world, map),
-          createFollowTargetSystem(this.world, this),
+        // dead Crown units rise again as skeletons
+        modeSystems.post = [
+          createDeathSystem(this.world, { crownRemains: "skeleton" }),
         ];
 
-        physicsSystems.post = [createDeathSystem(this.world, Faction.Crown)];
-
         const crownState = new CrownStateStore();
+        this.crownState = crownState;
+        onSceneEnd(this, () => crownState.destroy());
         crownState.start();
         const { hand$, discard$, coins$ } = crownState;
         hand$.subscribe((hand) => crownClientState.applyHandUpdate(hand));
@@ -208,14 +179,10 @@ export class SoloModeScene extends Scene {
           }
         };
 
-        // system overrides
-        physicsSystems.pre = [
-          createInputHandlerSystem(),
-          createGridSystem(this.world, map),
-          createFollowTargetSystem(this.world, this),
+        modeSystems.pre = [createInputHandlerSystem(this)];
+        modeSystems.post = [
+          createDeathSystem(this.world, { crownRemains: "bones" }),
         ];
-
-        physicsSystems.post = [createDeathSystem(this.world, Faction.Necro)];
 
         const cursorEid = addEntity(this.world);
         addComponent(this.world, cursorEid, Cursor);
@@ -232,31 +199,25 @@ export class SoloModeScene extends Scene {
         break;
     }
 
-    this.physicsSystems = pipeline([
-      ...physicsSystems.pre,
-      createEmitUpgradeRequestEventSystem(this.world),
-      createUpgradeSelectionSystem(),
-      createHandleUpgradeSelectEventSystem(), // subscribes to game events...
-      createLevelUpSystem(),
+    const pathDebug = createPathDebugDrawer(this);
+
+    this.simulationSystems = pipeline([
+      ...modeSystems.pre,
       createUnitSpawnerSystem(),
-      createDrawCollisionSystem(this.world, this),
-      createSeparationForceSystem(),
-      createMovementSystem(),
-      createCooldownSystem(),
-      createCombatSystem(),
-      createProjectileCollisionSystem(),
-      createSpellcastingSystem(),
-      createSpellEffectSystem(this.world),
-      createDrawSpellEffectSystem(this.world, this),
-      createStatUpdateSystem(),
-      createHealthSystem(),
-      createDestroyAfterDelaySystem(),
-      createSpriteSystem(this.world, this, this.spriteMap, this.playerType),
-      createHealthBarSystem(this.world, this),
-      ...physicsSystems.post,
+      ...createCoreSimulationSystems(this.world, {
+        followTarget: { onPathChanged: pathDebug.onPathChanged },
+      }),
+      ...modeSystems.post,
     ]);
 
-    this.tickSystems = buildTickPipeline();
+    this.tickSystems = pipeline(createTickSystems());
+
+    this.renderSystems = pipeline([
+      createDrawCollisionSystem(this.world, this),
+      createDrawSpellEffectSystem(this.world, this),
+      createSpriteSystem(this.world, this, this.spriteMap, this.playerType),
+      createHealthBarSystem(this.world, this),
+    ]);
 
     // reactive systems
     createHitSplatSystem(this.world, this);
@@ -264,22 +225,81 @@ export class SoloModeScene extends Scene {
     /** INITIALIZE ENTITIES */
     this.initializeEntities();
 
-    this.events.once("shutdown", GameState.destroyGameState);
+    installDebugToggle(this);
+    const unbindEvents = bindWorldEventsToStores(this.world);
+
+    onSceneEnd(this, () => {
+      unbindEvents();
+      this.upgradeRounds.dispose();
+      pendingUpgrade.set(null);
+      destroyGameWorld(this.world);
+    });
   }
 
-  /** RUN PHYSICS SYSTEMS */
-  update(time: number, delta: number): void {
-    updateWorldTime(this.world);
-    if (GameState.isPaused()) return;
-    profiler.start("FRAME_TIMER");
-    this.timeSinceLastTick += delta;
+  /** Holds the game for an upgrade round whenever the experience pool can pay for one. */
+  private checkForUpgradeRound() {
+    if (!this.upgradeRounds.tryPayForRound(this.world)) return;
 
-    if (this.timeSinceLastTick > 200) {
-      this.tickSystems(this.world);
-      this.timeSinceLastTick = 0;
-      if (GameState.isDebugMode()) profiler.logResults();
+    const LOCAL_PLAYER = "local";
+    const isCrown = this.playerType === Faction.Crown;
+
+    this.world.paused = true;
+    this.crownState?.pause();
+
+    this.upgradeRounds
+      .start({
+        world: this.world,
+        participants: new Map([[LOCAL_PLAYER, this.playerType]]),
+        onOffer: (offer) =>
+          pendingUpgrade.set({
+            options: isCrown ? offer.crownOptions : offer.necroOptions,
+            duration: offer.duration,
+            onSelect: (optionId) =>
+              this.upgradeRounds.select(LOCAL_PLAYER, optionId),
+          }),
+        addCard: (card: Card) => this.crownState?.addCards([card]),
+      })
+      .catch((error) => console.error("Upgrade round failed:", error))
+      .finally(() => {
+        // the scene may have ended while the picker was open
+        if (!this.upgradeRounds.isDisposed) {
+          pendingUpgrade.set(null);
+          this.world.paused = false;
+          this.crownState?.resume();
+        }
+      });
+  }
+
+  update(time: number, delta: number): void {
+    profiler.start("FRAME_TIMER");
+
+    if (!this.world.paused) this.checkForUpgradeRound();
+
+    // Gameplay advances in fixed steps so it plays the same at any frame
+    // rate (and the same as the server does in versus mode).
+    if (!this.world.paused) {
+      this.stepAccumulator = Math.min(
+        this.stepAccumulator + delta,
+        MAX_STEPS_PER_FRAME * FIXED_TIMESTEP_MS,
+      );
+
+      while (this.stepAccumulator >= FIXED_TIMESTEP_MS && !this.world.paused) {
+        this.stepAccumulator -= FIXED_TIMESTEP_MS;
+        stepWorldTime(this.world, FIXED_TIMESTEP_MS);
+
+        this.tickAccumulator += FIXED_TIMESTEP_MS;
+        if (this.tickAccumulator >= TICK_INTERVAL_MS) {
+          this.tickAccumulator -= TICK_INTERVAL_MS;
+          this.tickSystems(this.world);
+          if (isDebugMode()) profiler.logResults();
+        }
+
+        this.simulationSystems(this.world);
+      }
     }
-    this.physicsSystems(this.world);
+
+    this.renderSystems(this.world);
+
     profiler.end("FRAME_TIMER");
   }
 }

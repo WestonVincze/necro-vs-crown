@@ -1,3 +1,4 @@
+import type { World } from "../../types";
 import { query, getRelationTargets, hasComponent } from "bitecs";
 import { createUnitEntity } from "../../entities";
 import {

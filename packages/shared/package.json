@@ -13,22 +13,21 @@
     }
   },
   "dependencies": {
-    "dat.gui": "^0.7.9",
-    "phaser": "^3.80.1",
     "pathfinding": "github:WestonVincze/PathFinding.js",
     "rxjs": "^7.8.1",
     "bitecs": "^0.4.0",
     "typescript": "^5.9.3"
   },
-  "main": "./dist/index.ts",
+  "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "tsc"
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "license": "ISC",
   "devDependencies": {
-    "@types/dat.gui": "^0.7.13",
     "vite": "^5.0.3",
     "vite-tsconfig-paths": "^5.0.1",
     "vitest": "^1.6.0"

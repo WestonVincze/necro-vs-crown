@@ -1,3 +1,4 @@
+import { onSceneEnd } from "$game/sceneLifecycle";
 import type { Scene } from "phaser";
 import { fromEvent, map, Subscription, switchMap, take } from "rxjs";
 
@@ -46,11 +47,5 @@ export const initializeNecroMouseControls = (
       }
     });
 
-  // keep a reference so we can unsubscribe on shutdown
-  const mouseClickSubscription = pointerSub;
-
-  scene.events.once("shutdown", () => {
-    mouseClickSubscription.unsubscribe();
-    mouseClickSubscription.unsubscribe();
-  });
+  onSceneEnd(scene, () => pointerSub.unsubscribe());
 };

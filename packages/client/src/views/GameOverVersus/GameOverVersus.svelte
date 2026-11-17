@@ -6,6 +6,7 @@
 
   export let winner: Faction;
   export let time: number = 0;
+  export let reason: "defeat" | "forfeit" = "defeat";
 
   const formatTime = (ms: number) => {
     const date = new Date(ms);
@@ -41,7 +42,11 @@
 
     <h1>{winner} is Victorious!</h1>
 
-    <p>Necro survived for {formatTime(time)}.</p>
+    {#if reason === "forfeit"}
+      <p>The other player left the match.</p>
+    {:else}
+      <p>Necro survived for {formatTime(time)}.</p>
+    {/if}
 
     <div class="action-btns">
       <a class="btn" href="/lobby">Back to Lobby</a>

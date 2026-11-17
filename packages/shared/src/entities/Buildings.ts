@@ -1,3 +1,4 @@
+import type { World } from "../types";
 import { addComponent, addComponents, addEntity } from "bitecs";
 import {
   Armor,

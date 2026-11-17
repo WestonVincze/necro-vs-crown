@@ -3,7 +3,7 @@ import {
   query,
   getRelationTargets,
   hasComponent,
-  QueryResult,
+  type QueryResult,
   isNested,
   removeComponent,
   entityExists,

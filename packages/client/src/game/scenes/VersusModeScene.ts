@@ -1,35 +1,38 @@
+import { onSceneEnd } from "$game/sceneLifecycle";
+import { entityExists, removeEntity } from "bitecs";
 import { GameObjects, Scene } from "phaser";
 import { Room } from "@colyseus/sdk";
 import {
   Faction,
-  GameEvents,
   Networked,
-  createHealthSystem,
   networkSyncComponents,
+  createGameWorld,
+  destroyGameWorld,
   type HitSplatEvent,
   type Pipeline,
   pipeline,
-  type GameOverEvent,
+  type World,
 } from "@necro-crown/shared";
-import { createWorld } from "bitecs";
 import {
   createObserverDeserializer,
   createSnapshotDeserializer,
   createSoADeserializer,
 } from "bitecs/serialization";
-import { Grid } from "pathfinding";
-import { type World } from "@necro-crown/shared";
 import {
   createDrawCollisionSystem,
   createDrawSpellEffectSystem,
   createSpriteSystem,
   createHitSplatSystem,
   createHealthBarSystem,
+  createNetworkInterpolation,
 } from "$game/systems";
-import { createInputState, type InputState } from "../../input/InputState";
-import type { Observable } from "rxjs";
+import { get } from "svelte/store";
+import { installDebugToggle } from "$game/GameEventBridge";
+import { createInputState } from "../../input/InputState";
 import { crownClientState } from "$game/Crown";
 import {
+  connectionLost,
+  droppedPlayer,
   gameOver,
   isPaused,
   pendingUpgrade,
@@ -38,51 +41,42 @@ import { buildTileMap } from "../../helpers/TileMap";
 import { initializeNecroMouseControls } from "../../input/NecroMouseControls";
 import { initializeCrownControls } from "../../input/CrownControls";
 
+/**
+ * Versus mode runs no gameplay on the client: the server owns the simulation
+ * and this scene only applies its state updates and draws the result.
+ */
 export class VersusModeScene extends Scene {
   constructor() {
     super("VersusModeScene");
   }
 
-  playerEntities: { [sessionId: string]: any } = {};
   private playerType!: Faction;
   private world!: World;
-  private snapshotDeserialize!: (
-    packet: ArrayBuffer,
-    idMapOverride?: Map<number, number>,
-  ) => Map<number, number>;
-  private soaDeserialize: any;
-  private observerDeserialize: any;
+  private room!: Room;
+
+  /** server entity id -> local entity id */
   private idMap = new Map<number, number>();
   private spriteMap = new Map<number, GameObjects.Sprite | GameObjects.Rope>();
 
-  private physicsSystems!: Pipeline;
-
-  private inputs$!: Observable<InputState>;
-
-  init(data: { player: Faction }) {
-    this.inputs$ = createInputState();
-  }
-
-  room!: Room;
-
-  units: any[] = [];
+  /** drawing: runs once per rendered frame */
+  private renderSystems!: Pipeline;
 
   create() {
     this.room = this.registry.get("room");
     this.playerType = this.registry.get("faction") as Faction;
-    console.log("joining room...");
-    this.world = createWorld();
-    this.world.time = { delta: 0, elapsed: 0, then: performance.now() };
-    this.world.gameEvents = new GameEvents();
-    this.world.unitUpgrades = {};
-    this.world.experience = 0;
-    this.world.paused = false;
+    this.idMap = new Map();
+    this.spriteMap = new Map();
 
-    // initialize systems
-    this.physicsSystems = pipeline([
+    const { gridData } = buildTileMap(this);
+
+    this.world = createGameWorld({ networkType: "networked", gridData });
+
+    const interpolation = createNetworkInterpolation(this.world);
+
+    this.renderSystems = pipeline([
+      interpolation.system,
       createDrawCollisionSystem(this.world, this),
       createDrawSpellEffectSystem(this.world, this),
-      createHealthSystem(),
       createSpriteSystem(this.world, this, this.spriteMap, this.playerType),
       createHealthBarSystem(this.world, this),
     ]);
@@ -90,48 +84,43 @@ export class VersusModeScene extends Scene {
     // reactive systems initialize once
     createHitSplatSystem(this.world, this);
 
-    // initialize deSerializers
-    this.snapshotDeserialize = createSnapshotDeserializer(
+    const snapshotDeserialize = createSnapshotDeserializer(
       this.world,
       networkSyncComponents,
     );
-    this.observerDeserialize = createObserverDeserializer(
+    const observerDeserialize = createObserverDeserializer(
       this.world,
       Networked,
       networkSyncComponents,
     );
-    this.soaDeserialize = createSoADeserializer(networkSyncComponents);
-
-    const { gridData } = buildTileMap(this);
-
-    this.world.grid = new Grid(gridData);
+    const soaDeserialize = createSoADeserializer(networkSyncComponents);
 
     // initial state sync
     this.room.onMessage("snapshot", (data: ArrayBuffer) => {
       const view = new Uint8Array(data);
-      this.snapshotDeserialize(view.buffer, this.idMap);
-    });
-
-    // updates to component data
-    this.room.onMessage("soaUpdates", (data: ArrayBuffer) => {
-      const view = new Uint8Array(data);
-      this.soaDeserialize(view.buffer, this.idMap);
+      snapshotDeserialize(view.buffer, this.idMap);
+      interpolation.onStateUpdate();
     });
 
     // updates to structure (entity/component additions and removals)
     this.room.onMessage("observerUpdates", (data: ArrayBuffer) => {
       const view = new Uint8Array(data);
-      this.observerDeserialize(view.buffer, this.idMap);
+      observerDeserialize(view.buffer, this.idMap);
+    });
+
+    // updates to component data
+    this.room.onMessage("soaUpdates", (data: ArrayBuffer) => {
+      const view = new Uint8Array(data);
+      soaDeserialize(view.buffer, this.idMap);
+      interpolation.onStateUpdate();
     });
 
     this.room.onMessage("upgrade:start", (upgradeData) => {
-      // this.world.paused = true;
       isPaused.set(true);
       const options =
         this.playerType === Faction.Necro
           ? upgradeData.necroOptions
           : upgradeData.crownOptions;
-      // id, label, description
 
       pendingUpgrade.set({
         options,
@@ -144,7 +133,6 @@ export class VersusModeScene extends Scene {
     });
 
     this.room.onMessage("upgrade:complete", () => {
-      this.world.paused = false;
       isPaused.set(false);
       pendingUpgrade.set(null);
     });
@@ -153,8 +141,65 @@ export class VersusModeScene extends Scene {
       this.world.gameEvents.hitSplat$.next(e);
     });
 
-    this.room.onMessage("gameOver", (e: GameOverEvent) => {
+    this.room.onMessage("gameOver", (e) => {
+      pendingUpgrade.set(null);
+      droppedPlayer.set(null);
+      isPaused.set(false);
       gameOver.set(e);
+    });
+
+    // someone lost connection: the server holds the match until they return
+    // or the players still connected decide to end it
+    this.room.onMessage("player:dropped", ({ faction }) => {
+      droppedPlayer.set({
+        faction,
+        canDecide: false,
+        onEndGame: () => this.room.send("disconnect:end_game"),
+        onKeepWaiting: () => {
+          droppedPlayer.update((d) => (d ? { ...d, canDecide: false } : d));
+          this.room.send("disconnect:keep_waiting");
+        },
+      });
+    });
+
+    // they have been gone long enough that we may choose to end the match
+    this.room.onMessage("player:drop_timeout", () => {
+      droppedPlayer.update((d) => (d ? { ...d, canDecide: true } : d));
+    });
+
+    this.room.onMessage("player:reconnected", ({ faction }) => {
+      droppedPlayer.update((d) => (d?.faction === faction ? null : d));
+    });
+
+    // our own connection dropped: the SDK retries on its own
+    this.room.onDrop(() => {
+      droppedPlayer.set({
+        faction: this.playerType,
+        canDecide: false,
+        onEndGame: () => {},
+        onKeepWaiting: () => {},
+      });
+    });
+
+    // We are back, but may have missed updates while away. Throw away the
+    // local copy of the match and ask the server for a fresh one.
+    this.room.onReconnect(() => {
+      this.clearNetworkedState();
+      droppedPlayer.set(null);
+      pendingUpgrade.set(null);
+      isPaused.set(false);
+      this.room.send("loaded");
+    });
+
+    // The connection is gone and automatic reconnection gave up. The seat may
+    // still be open on the server, so the UI offers to rejoin.
+    this.room.onLeave(() => {
+      droppedPlayer.set(null);
+      if (!get(gameOver)) connectionLost.set(true);
+    });
+
+    this.room.onMessage("play_card:rejected", () => {
+      // the server's hand/coins updates already reflect the real state
     });
 
     if (this.playerType === Faction.Crown) {
@@ -163,28 +208,46 @@ export class VersusModeScene extends Scene {
       this.initializeNecro();
     }
 
+    installDebugToggle(this);
+
+    onSceneEnd(this, () => {
+      this.room.removeAllListeners();
+      destroyGameWorld(this.world);
+    });
+
     this.room.send("loaded");
   }
 
-  initializeNecro() {
-    initializeNecroMouseControls(this, (x, y) => {
-      this.room?.send("set_cursor_waypoint", { x, y });
-    });
-    this.inputs$.subscribe((inputs) => this.room?.send("key_inputs", inputs));
+  /** Removes every entity received from the server (their sprites follow). */
+  private clearNetworkedState() {
+    for (const eid of this.idMap.values()) {
+      if (entityExists(this.world, eid)) removeEntity(this.world, eid);
+    }
+    this.idMap.clear();
   }
 
-  initializeCrown() {
+  private initializeNecro() {
+    initializeNecroMouseControls(this, (x, y) => {
+      this.room.send("set_cursor_waypoint", { x, y });
+    });
+
+    const inputSubscription = createInputState().subscribe((inputs) =>
+      this.room.send("key_inputs", inputs),
+    );
+    onSceneEnd(this, () => inputSubscription.unsubscribe());
+  }
+
+  private initializeCrown() {
     initializeCrownControls(this, (id, x, y) =>
-      this.room?.send("play_card", {
+      this.room.send("play_card", {
         id,
         xPos: x,
         yPos: y,
       }),
     );
-    this.room.onMessage("hand:update", ({ hand }) => {
-      console.log("update hand");
-      crownClientState.applyHandUpdate(hand);
-    });
+    this.room.onMessage("hand:update", ({ hand }) =>
+      crownClientState.applyHandUpdate(hand),
+    );
     this.room.onMessage("discard:update", ({ discard }) =>
       crownClientState.applyDiscardUpdate(discard),
     );
@@ -193,21 +256,8 @@ export class VersusModeScene extends Scene {
     );
   }
 
-  fixedUpdate(time: number, delta: number) {
+  update(): void {
     if (!this.room) return;
-    this.physicsSystems(this.world);
-  }
-
-  elapsedTime = 0;
-  fixedTimeStep = 1000 / 60;
-
-  update(time: number, delta: number): void {
-    if (!this.room /*|| this.world.paused*/) return;
-
-    this.elapsedTime += delta;
-    while (this.elapsedTime >= this.fixedTimeStep) {
-      this.elapsedTime -= this.fixedTimeStep;
-      this.fixedUpdate(time, this.fixedTimeStep);
-    }
+    this.renderSystems(this.world);
   }
 }

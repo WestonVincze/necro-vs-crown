@@ -1,7 +1,6 @@
 import { query, hasComponent, observe, onAdd, onRemove } from "bitecs";
 import { GameObjects, Scene } from "phaser";
 import {
-  Networked,
   Player,
   Position,
   Sprite,
@@ -146,18 +145,9 @@ export const createSpriteSystem = (
         }
       }
 
-      // linear interpolation for networked entities
-      if (hasComponent(world, eid, Networked)) {
-        sprite.x = Phaser.Math.Linear(sprite.x, Position.x[eid], 0.2);
-        sprite.y = Phaser.Math.Linear(
-          sprite.y,
-          Position.y[eid] - Transform.height[eid] / 2,
-          0.2,
-        );
-      } else {
-        sprite.x = Position.x[eid];
-        sprite.y = Position.y[eid] - Transform.height[eid] / 2;
-      }
+      // networked entities are already smoothed by the NetworkInterpolationSystem
+      sprite.x = x;
+      sprite.y = y;
       // workaround to ensure z-index is always above 0
       sprite.depth = Position.y[eid] + MAP_HEIGHT_PIXELS / 2;
     }

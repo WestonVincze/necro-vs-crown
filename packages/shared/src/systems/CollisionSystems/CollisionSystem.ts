@@ -1,28 +1,8 @@
 import { addComponent, isNested, Not, query, removeEntity } from "bitecs";
-import { Subject } from "rxjs";
 
 import { Position, Collider, Projectile, Crown, Dead } from "../../components";
 import { attackEntity } from "../CombatSystem";
 import { type World } from "../../types";
-/**
- * Another option is to create a collisionSystem factory that accepts
- * - a primary collider
- * - a secondary collider
- * - a callback
- *
- * Pros:
- * - no need to maintain a sort of collision map
- * - no need for a subject
- *
- * Cons:
- * - rigid -> requires instantiation of a system to handle each type of collision
- * - performance? (although this could probably turn into a pro with web workers)
- */
-
-// TODO: consider deferring collisions or tracking collisions to safeguard against multiple simultaneous collisions (like picking up an item)
-// TODO: define collisionTypes or create specific collision messages to provide context to subscribers of collisionEvents
-export const collisionEvents = new Subject<{ eid1: number; eid2: number }>();
-
 // TODO: collision layers aren't working properly for some reason, for now we will just ignore Crown units
 export const createProjectileCollisionSystem = () => {
   return (world: World) => {
@@ -39,14 +19,15 @@ export const createProjectileCollisionSystem = () => {
         if (checkCollision(projectileEid, colliderEid)) {
           // TODO: handle collisions for other types of entities (walls)
           // projectile collided with something
-          if (
-            attackEntity(
-              world,
-              colliderEid,
-              Projectile.attackBonus[projectileEid],
-              Projectile.damage[projectileEid],
-            )
-          ) {
+          // attackEntity returns -1 when no attack could be rolled (e.g. the
+          // collider has no Health/Armor); the projectile keeps flying then
+          const amount = attackEntity(
+            world,
+            colliderEid,
+            Projectile.attackBonus[projectileEid],
+            Projectile.damage[projectileEid],
+          );
+          if (amount !== -1) {
             addComponent(world, projectileEid, Dead);
             break;
           }

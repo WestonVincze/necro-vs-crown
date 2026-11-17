@@ -25,7 +25,26 @@ import {
 } from "../../utils";
 import { type World } from "../../types";
 
-export const createFollowTargetSystemNew = (world: World) => {
+/** how long (ms of world time) to wait before retrying a search that found no path */
+const FAILED_PATH_RETRY_MS = 500;
+
+export type FollowTargetSystemOptions = {
+  /**
+   * Called when an entity's path is (re)calculated, and with `null` when the
+   * path is dropped. Intended for debug rendering only.
+   */
+  onPathChanged?: (eid: number, path: number[][] | null) => void;
+};
+
+/**
+ * Steers entities toward their [MoveTarget] by writing to [Input].
+ * - within one grid cell of the target (or ranged): move straight at it until in [AttackRange]
+ * - otherwise: follow an A* path across `world.grid`
+ */
+export const createFollowTargetSystem = (
+  world: World,
+  { onPathChanged }: FollowTargetSystemOptions = {},
+) => {
   const followTargetQuery = (world: World) =>
     query(world, [
       Position,
@@ -41,6 +60,8 @@ export const createFollowTargetSystemNew = (world: World) => {
   });
 
   const pathsByEntityId = new Map<number, number[][]>();
+  /** world time before which a failed search must not be retried */
+  const retryAtByEntityId = new Map<number, number>();
 
   const followTargetExitQueue: number[] = [];
   observe(
@@ -52,11 +73,9 @@ export const createFollowTargetSystemNew = (world: World) => {
   return (world: World) => {
     const entities = followTargetQuery(world);
     for (const eid of entities) {
-      // get position data
       const position = getPositionFromEid(eid);
       const gridCell = getGridCellFromEid(eid);
 
-      // get target position data
       const targetEid = getRelationTargets(world, eid, MoveTarget)[0];
       const targetGridCell = getGridCellFromEid(targetEid);
 
@@ -77,7 +96,6 @@ export const createFollowTargetSystemNew = (world: World) => {
 
         if (direction.x !== 0 || direction.y !== 0) {
           const length = Math.sqrt(direction.x ** 2 + direction.y ** 2);
-          // TODO: define parameters for successfully reaching target
           // stop movement if target is close enough
           if (length > AttackRange.current[eid]) {
             followForce = { x: direction.x / length, y: direction.y / length };
@@ -96,6 +114,14 @@ export const createFollowTargetSystemNew = (world: World) => {
           path[path.length - 1][0] !== targetGridCell.x ||
           path[path.length - 1][1] !== targetGridCell.y
         ) {
+          const now = world.time?.elapsed ?? 0;
+          if ((retryAtByEntityId.get(eid) ?? 0) > now) {
+            Input.moveX[eid] = 0;
+            Input.moveY[eid] = 0;
+            continue;
+          }
+
+          // A* writes search state onto the grid's nodes, so it needs its own copy
           const newPath = finder.findPath(
             gridCell.x,
             gridCell.y,
@@ -105,12 +131,20 @@ export const createFollowTargetSystemNew = (world: World) => {
           );
 
           if (newPath.length === 0) {
-            console.warn(`path not found for ${eid}...`);
+            // unreachable targets would otherwise run a full search every step
+            retryAtByEntityId.set(eid, now + FAILED_PATH_RETRY_MS);
+            pathsByEntityId.delete(eid);
+            onPathChanged?.(eid, null);
+            Input.moveX[eid] = 0;
+            Input.moveY[eid] = 0;
             continue;
           }
 
-          const smoothPath = Util.smoothenPath(world.grid.clone(), newPath);
+          // smoothing only reads walkability, so the live grid is safe to use
+          const smoothPath = Util.smoothenPath(world.grid, newPath);
           pathsByEntityId.set(eid, smoothPath);
+          retryAtByEntityId.delete(eid);
+          onPathChanged?.(eid, smoothPath);
         } else {
           const nextGridCell = { x: path[0][0], y: path[0][1] };
           const nextPosition = getPositionFromGridCell(nextGridCell);
@@ -130,7 +164,7 @@ export const createFollowTargetSystemNew = (world: World) => {
             Math.abs(gridCell.x - nextGridCell.x) < 1 &&
             Math.abs(gridCell.y - nextGridCell.y) < 1
           ) {
-            pathsByEntityId.get(eid)?.shift();
+            path.shift();
           }
         }
       }
@@ -144,6 +178,8 @@ export const createFollowTargetSystemNew = (world: World) => {
       Input.moveX[eid] = 0;
       Input.moveY[eid] = 0;
       pathsByEntityId.delete(eid);
+      retryAtByEntityId.delete(eid);
+      onPathChanged?.(eid, null);
     }
 
     return world;

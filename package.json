@@ -5,15 +5,17 @@
   "author": "Weston Vincze",
   "packageManager": "pnpm@9.7.0",
   "scripts": {
-    "start": "npm run server:start",
-    "build": "npm run client:build",
     "dev": "pnpm --filter @necro-crown/client dev",
+    "start": "pnpm run server:start",
+    "build": "pnpm run client:build",
     "shared:build": "pnpm --filter @necro-crown/shared build",
     "client:build": "pnpm --filter @necro-crown/client build",
     "client:start": "pnpm --filter @necro-crown/client dev",
     "server:build": "pnpm --filter @necro-crown/server build",
     "server:start": "pnpm --filter @necro-crown/server start",
-    "test": "pnpm --filter @necro-crown/shared exec npx vitest"
+    "test": "pnpm --filter @necro-crown/shared test",
+    "typecheck": "pnpm --filter @necro-crown/shared build && pnpm -r typecheck",
+    "check": "pnpm run typecheck && pnpm run test"
   },
   "workspaces": [
     "packages/client",

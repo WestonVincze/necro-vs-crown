@@ -1,3 +1,4 @@
+import { onSceneEnd } from "$game/sceneLifecycle";
 import { GameObjects, Scene } from "phaser";
 import type { World } from "@necro-crown/shared";
 
@@ -16,7 +17,7 @@ const hitSplatColors = {
 
 // NOTE: if we want hitsplats to follow the position of its source we'll need to implement a hybrid approach using the old HitSplit component to manage the reference
 export const createHitSplatSystem = (world: World, scene: Scene) => {
-  world.gameEvents.hitSplat$.subscribe(
+  const subscription = world.gameEvents.hitSplat$.subscribe(
     ({ amount, isCrit, position, colorSet }) => {
       const { x, y } = position;
 
@@ -83,4 +84,6 @@ export const createHitSplatSystem = (world: World, scene: Scene) => {
       });
     },
   );
+
+  onSceneEnd(scene, () => subscription.unsubscribe());
 };

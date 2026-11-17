@@ -1,3 +1,4 @@
+import type { World } from "../../types";
 import {
   addComponent,
   entityExists,
@@ -6,9 +7,9 @@ import {
   removeComponent,
 } from "bitecs";
 
-import { UpdateStatsRequest, UnitMeta } from "../../components";
+import { Health, UpdateStatsRequest, UnitMeta } from "../../components";
 import { getStatComponentByName } from "../../utils";
-import { StatUpdate, UnitName, StatName } from "../../types";
+import { type StatUpdate, UnitName, StatName } from "../../types";
 
 /**
  * updates the stats for all unit entities with the given `UnitName`
@@ -86,8 +87,34 @@ export const updateStatByEid = (
     return;
   }
 
+  const previous = statComponent.current[eid];
   statComponent.base[eid] = Math.max(statComponent.base[eid] + amount, 0);
-  statComponent.current[eid] = Math.max(statComponent.current[eid] + amount, 0);
+  statComponent.current[eid] = Math.max(previous + amount, 0);
+
+  if (stat === StatName.MaxHealth && hasComponent(world, eid, Health)) {
+    applyMaxHealthChange(eid, statComponent.current[eid] - previous);
+  }
+};
+
+/**
+ * Keeps [Health] in step with a [MaxHealth] change.
+ * A raise also heals by the raised amount, so the unit keeps the health it
+ * was missing rather than appearing more wounded. A reduction only trims
+ * health that no longer fits, and never kills.
+ */
+const applyMaxHealthChange = (eid: number, change: number) => {
+  if (change === 0) return;
+
+  Health.max[eid] = Math.max(Health.max[eid] + change, 1);
+
+  if (change > 0) {
+    Health.current[eid] = Math.min(
+      Health.current[eid] + change,
+      Health.max[eid],
+    );
+  } else {
+    Health.current[eid] = Math.min(Health.current[eid], Health.max[eid]);
+  }
 };
 
 export const createStatUpdateSystem = () => {

@@ -142,7 +142,7 @@ export class GameLobby extends Room {
       players[sessionId] = config.faction;
     });
 
-    const gameRoom = await matchMaker.createRoom("my_room", {
+    const gameRoom = await matchMaker.createRoom("versus", {
       players,
       crownConfig: this.lobbyState.crownConfig,
       statOverrides: this.lobbyState.statOverrides,

@@ -1,4 +1,4 @@
-import { CrownConfig, UnitName } from "../types";
+import { type CrownConfig, UnitName } from "../types";
 import {
   BehaviorSubject,
   Observable,

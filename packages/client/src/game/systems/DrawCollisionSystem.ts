@@ -1,8 +1,9 @@
+import { onSceneEnd } from "$game/sceneLifecycle";
 import { observe, onAdd, onRemove, query } from "bitecs";
 import { GameObjects } from "phaser";
 
 import { Position, Collider, type World } from "@necro-crown/shared";
-import { GameState } from "../managers";
+import { debugMode, isDebugMode } from "../../stores/GameEventStore";
 
 export const createDrawCollisionSystem = (
   world: World,
@@ -16,24 +17,24 @@ export const createDrawCollisionSystem = (
 
   const colliderGraphicsMap = new Map<number, GameObjects.Arc | null>();
 
-  GameState.onDebugEnabled$.subscribe(() => {
-    colliderGraphicsMap.forEach((_, eid) => {
+  const unsubscribe = debugMode.subscribe((enabled) => {
+    colliderGraphicsMap.forEach((arc, eid) => {
+      arc?.destroy();
       colliderGraphicsMap.set(
         eid,
-        scene.add.circle(
-          Position.x[eid] + Collider.offsetX[eid],
-          Position.y[eid] + Collider.offsetY[eid],
-          Collider.radius[eid],
-          0xaa5555,
-          0.3,
-        ),
+        enabled
+          ? scene.add.circle(
+              Position.x[eid] + Collider.offsetX[eid],
+              Position.y[eid] + Collider.offsetY[eid],
+              Collider.radius[eid],
+              0xaa5555,
+              0.3,
+            )
+          : null,
       );
     });
   });
-
-  GameState.onDebugDisabled$.subscribe(() => {
-    colliderGraphicsMap.forEach((arc) => arc?.destroy());
-  });
+  onSceneEnd(scene, unsubscribe);
 
   return (world: World) => {
     // TODO: create a "debugSystem" to enable/disable debugging features without having to create custom debug actions for each system
@@ -45,7 +46,7 @@ export const createDrawCollisionSystem = (
 
     const collisionsEntered = enterQueue.splice(0);
     for (const eid of collisionsEntered) {
-      const arc = GameState.isDebugMode()
+      const arc = isDebugMode()
         ? scene.add.circle(
             Position.x[eid] + Collider.offsetX[eid],
             Position.y[eid] + Collider.offsetY[eid],
@@ -58,8 +59,9 @@ export const createDrawCollisionSystem = (
       colliderGraphicsMap.set(eid, arc);
     }
 
+    if (!isDebugMode()) return world;
+
     for (const eid of query(world, [Collider, Position])) {
-      if (!GameState.isDebugMode()) continue;
       colliderGraphicsMap
         .get(eid)
         ?.setPosition(

@@ -3,19 +3,21 @@
 
   import MainMenu from "../views/MainMenu.svelte";
   import { CrownUI } from "../views/Crown";
-  import { Faction, legacyGameEvents, type LegacyUpgrade } from "@necro-crown/shared";
+  import { Faction } from "@necro-crown/shared";
   import UpgradeSelect from "../views/UpgradeSelect.svelte";
   import GameOver from "../views/GameOver.svelte";
   import type { Game } from "phaser";
+  import {
+    gameOver,
+    resetGameStores,
+  } from "../stores/GameEventStore";
 
   let game: Game | null = null;
   let errorMsg: string = "";
+  let currentScene: "MainMenu" | "SoloMode" | "GameOver" = "MainMenu";
+  let currentPlayer: Faction;
 
-  $: upgrade = {
-    active: false,
-    options: [] as LegacyUpgrade[],
-  }
-  let handleUpgradeSelect: (upgradeId: number) => void;
+  resetGameStores();
 
   onMount(async () => {
     const { createPhaserGame } = (await import("$game/index"));
@@ -23,22 +25,12 @@
     game.scene.start("PreloaderScene", { gameMode: "solo" });
   })
 
-  const levelUpSubscription = legacyGameEvents.onUpgradeRequest.subscribe(({ eid, upgrades }) => {
-    upgrade.active = true;
-    upgrade.options = upgrades;
-
-    handleUpgradeSelect = (upgradeId: number) => {
-      upgrade.options = [];
-      upgrade.active = false;
-      legacyGameEvents.emitUpgradeSelect({ eid, upgradeId });
-    }
-  });
-
-  const gameOverSubscription = legacyGameEvents.onGameOver.subscribe(() => {
-    if (!game) return;
+  // the running scene reports game over through the store
+  $: if ($gameOver && game && currentScene === "SoloMode") {
+    game.scene.stop("SoloModeScene");
     game.scene.start("GameOverScene");
     currentScene = "GameOver";
-  });
+  }
 
   const handlePlayAs = (faction: Faction) => {
     if (!game) return;
@@ -48,27 +40,23 @@
       return;
     }
     errorMsg = "";
-    // game.registry.set("faction", currentPlayer);
+    resetGameStores();
+    game.scene.stop("GameOverScene");
     game.scene.start("SoloModeScene", { player: faction });
     currentScene = "SoloMode";
   }
 
   const handleMainMenu = () => {
     if (!game) return;
-    game.scene.start("MainMenuScene");
+    resetGameStores();
+    game.scene.stop("GameOverScene");
+    game.scene.start("MainMenu");
     currentScene = "MainMenu";
   }
 
-  $: currentScene = "MainMenu";
-
-  let currentPlayer: Faction;
-
   onDestroy(() => {
-    // emit scene's destroy event for cleanup
-    if (!game) return;
-    game.destroy(true);
-    levelUpSubscription.unsubscribe();
-    gameOverSubscription.unsubscribe();
+    game?.destroy(true);
+    resetGameStores();
   });
 </script>
 
@@ -87,9 +75,9 @@
       <CrownUI />
     {/if}
 
-    {#if upgrade.active}
-      <UpgradeSelect options={upgrade.options} onSelect={handleUpgradeSelect} />
-    {/if}
+    <div class="upgrade-layer">
+      <UpgradeSelect />
+    </div>
   {/if}
   {#if errorMsg}
     <div class="errorMsg">{errorMsg}</div>
@@ -100,6 +88,14 @@
   .game {
     width: 100%;
     height: 100%;
+  }
+  .upgrade-layer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    pointer-events: none;
   }
   .errorMsg {
     width: 100%;

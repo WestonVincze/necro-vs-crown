@@ -5,14 +5,6 @@ export type StatUpdate = {
   value: number;
 };
 
-export type LegacyUpgrade = {
-  id: number;
-  unitName: UnitName;
-  statUpdates: StatUpdate[];
-  title?: string;
-  description?: string;
-};
-
 type BaseUpgrade = {
   id: string;
   // label?: string;

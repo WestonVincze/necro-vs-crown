@@ -1,8 +1,8 @@
-import { World as IWorld } from "bitecs";
+import { type World as IWorld } from "bitecs";
 import { Grid } from "pathfinding";
 import { GameEvents } from "../events/GameEvents";
-import { NetworkType } from "./units";
-import { StatOverrides } from "./gameSettings";
+import { type NetworkType } from "./units";
+import { type StatOverrides } from "./gameSettings";
 
 export type Pipeline = (world: World) => void;
 

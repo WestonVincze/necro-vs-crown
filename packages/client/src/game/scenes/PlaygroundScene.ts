@@ -1,6 +1,5 @@
 import {
   addComponent,
-  createWorld,
   entityExists,
   getEntityComponents,
   getRelationTargets,
@@ -10,23 +9,17 @@ import {
   removeComponent,
 } from "bitecs";
 import { GameObjects, Scene } from "phaser";
-import { Grid } from "pathfinding";
 import GUI from "lil-gui";
 import {
   createUnitEntity,
   Faction,
   UnitName,
   createDeathSystem,
-  GameEvents,
   type Pipeline,
   type World,
   profiler,
   Units,
   pipeline,
-  createEmitUpgradeRequestEventSystem,
-  createUpgradeSelectionSystem,
-  createHandleUpgradeSelectEventSystem,
-  createLevelUpSystem,
   createUnitSpawnerSystem,
   createSeparationForceSystem,
   createMovementSystem,
@@ -38,7 +31,13 @@ import {
   createStatUpdateSystem,
   createHealthSystem,
   createDestroyAfterDelaySystem,
-  updateWorldTime,
+  createGridSystem,
+  createFollowTargetSystem,
+  createTickSystems,
+  createGameWorld,
+  destroyGameWorld,
+  stepWorldTime,
+  FIXED_TIMESTEP_MS,
   Position,
   Sprite,
   Health,
@@ -55,15 +54,14 @@ import * as Components from "@necro-crown/shared/components";
 import {
   createInputHandlerSystem,
   createHitSplatSystem,
-  createGridSystem,
-  createFollowTargetSystem,
   createDrawCollisionSystem,
   createSpriteSystem,
   createDrawSpellEffectSystem,
   createHealthBarSystem,
 } from "$game/systems";
-import { GameState } from "$game/managers";
-import { buildTickPipeline } from "$game/pipelines";
+import { installDebugToggle } from "$game/GameEventBridge";
+import { onSceneEnd } from "$game/sceneLifecycle";
+import { isDebugMode } from "../../stores/GameEventStore";
 import { buildTileMap } from "../../helpers/TileMap";
 import { initializePlaygroundControls } from "../../input/PlaygroundControls";
 
@@ -96,17 +94,9 @@ export class PlaygroundScene extends Scene {
   create() {
     console.log("welcome to the playground");
     // instantiate world
-    this.world = createWorld();
-    this.world.time = { delta: 0, elapsed: 0, then: performance.now() };
-    this.world.gameEvents = new GameEvents();
-    this.world.networkType = "offline";
-    this.world.unitUpgrades = {};
-    this.world.paused = false;
-    // this.world.experience = 0; // not yet used
+    const { gridData } = buildTileMap(this);
 
-    const { gridData, map } = buildTileMap(this);
-
-    this.world.grid = new Grid(gridData);
+    this.world = createGameWorld({ networkType: "offline", gridData });
 
     // initialize controls including spawn on click - enabled/disabled by setting
     initializePlaygroundControls(this, (x: number, y: number) => {
@@ -400,22 +390,12 @@ export class PlaygroundScene extends Scene {
     };
 
     const systemEntries: { name: string; fn: (world?: World) => any }[] = [
-      { name: "InputHandler", fn: () => createInputHandlerSystem() },
-      { name: "GridSystem", fn: () => createGridSystem(this.world, map) },
+      { name: "InputHandler", fn: () => createInputHandlerSystem(this) },
+      { name: "GridSystem", fn: () => createGridSystem() },
       {
         name: "FollowTarget",
-        fn: () => createFollowTargetSystem(this.world, this),
+        fn: () => createFollowTargetSystem(this.world),
       },
-      {
-        name: "EmitUpgradeRequest",
-        fn: () => createEmitUpgradeRequestEventSystem(this.world),
-      },
-      { name: "UpgradeSelection", fn: () => createUpgradeSelectionSystem() },
-      {
-        name: "HandleUpgradeSelect",
-        fn: () => createHandleUpgradeSelectEventSystem(),
-      },
-      { name: "LevelUp", fn: () => createLevelUpSystem() },
       { name: "UnitSpawner", fn: () => createUnitSpawnerSystem() },
       {
         name: "DrawCollision",
@@ -442,7 +422,7 @@ export class PlaygroundScene extends Scene {
       { name: "StatUpdate", fn: () => createStatUpdateSystem() },
       { name: "Health", fn: () => createHealthSystem() },
       { name: "DestroyAfterDelay", fn: () => createDestroyAfterDelaySystem() },
-      { name: "Death", fn: () => createDeathSystem(this.world, Faction.Necro) },
+      { name: "Death", fn: () => createDeathSystem(this.world) },
       {
         name: "SpriteSystem",
         fn: () =>
@@ -509,7 +489,7 @@ export class PlaygroundScene extends Scene {
       this.gui.destroy();
     });
 
-    this.tickSystems = buildTickPipeline();
+    this.tickSystems = pipeline(createTickSystems());
 
     const { run, controller } = createSteppablePipeline(systemFns);
     this.physicsSystems = run;
@@ -522,20 +502,21 @@ export class PlaygroundScene extends Scene {
     /** INITIALIZE ENTITIES */
     this.initializeEntities();
 
-    this.events.once("shutdown", GameState.destroyGameState);
+    installDebugToggle(this);
+    onSceneEnd(this, () => destroyGameWorld(this.world));
   }
 
   /** RUN PHYSICS SYSTEMS */
   update(time: number, delta: number): void {
-    updateWorldTime(this.world);
     if (this.world.paused) return;
+    stepWorldTime(this.world, FIXED_TIMESTEP_MS);
     profiler.start("FRAME_TIMER");
     this.timeSinceLastTick += delta;
 
     if (this.timeSinceLastTick > 200) {
       this.tickSystems(this.world);
       this.timeSinceLastTick = 0;
-      if (GameState.isDebugMode()) profiler.logResults();
+      if (isDebugMode()) profiler.logResults();
     }
     this.physicsSystems(this.world);
     if (

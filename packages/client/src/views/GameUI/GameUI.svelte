@@ -1,72 +1,47 @@
 <script lang="ts">
-  import { Faction, Units, type Upgrade } from "@necro-crown/shared";
-  import { pendingUpgrade, isPaused, gameOver } from "../../stores/GameEventStore";
+  import { Faction } from "@necro-crown/shared";
+  import { isPaused, gameOver, droppedPlayer, connectionLost } from "../../stores/GameEventStore";
   import { CrownUI } from "../Crown";
-  import { onDestroy } from "svelte";
+  import UpgradeSelect from "../UpgradeSelect.svelte";
   import { GameOverVersus } from "../GameOverVersus";
 
   export let faction: Faction;
-  $: timeRemaining = 0;
-  let timer: NodeJS.Timeout | null = null;
-
-  function select(id: string) {
-    $pendingUpgrade?.onSelect(id);
-  }
-
-  function startTimer(duration: number) {
-    timeRemaining = Math.floor(duration / 1000);
-    timer = setInterval(() => timeRemaining -= 1, 1000);
-  }
-
-  function clearTimer() {
-    if (!timer) return;
-    clearInterval(timer);
-    timer = null;
-  }
-
-  $: $pendingUpgrade ? startTimer($pendingUpgrade.duration) : clearTimer();
-
-  function renderUpgradeText(upgrade: Upgrade) {
-    let label = "";
-    let description = "";
-    if (upgrade.type === "addCard") {
-      label = `Add ${upgrade.unitName} to your deck.`
-      description = "Cards are shuffled back into your deck after all have been played."
-    } else if (upgrade.type === "stat") {
-      label = `Upgrade Stats for ${upgrade.unitName}`
-      for (const entry of upgrade.statUpdates) {
-        description += `Increase ${entry.name} by ${entry.value}\n`
-      }
-    }
-
-    return ({ label, description });
-  }
-
-  onDestroy(() => clearTimer())
 </script>
 
 {#if $gameOver}
-  <GameOverVersus winner={$gameOver.winner} time={$gameOver.time} />
+  <GameOverVersus winner={$gameOver.winner} time={$gameOver.time} reason={$gameOver.reason} />
 {:else}
-  <div class="ui-container" class:waiting={$isPaused}>
-    {#if $isPaused}
+  <div class="ui-container" class:waiting={$isPaused || $droppedPlayer || $connectionLost}>
+    {#if $connectionLost}
+      <div class="notice">
+        <h2>Connection lost</h2>
+        <p>Your seat may still be open.</p>
+        <div class="notice-actions">
+          <button class="btn" on:click={() => window.location.reload()}>Try to rejoin</button>
+          <a class="btn" href="/lobby">Back to Lobby</a>
+        </div>
+      </div>
+    {:else if $droppedPlayer}
+      <div class="notice">
+        {#if $droppedPlayer.faction === faction}
+          <h2>Connection lost</h2>
+          <p>Reconnecting...</p>
+        {:else}
+          <h2>Game paused</h2>
+          <p>Waiting for {$droppedPlayer.faction} player to reconnect...</p>
+          {#if $droppedPlayer.canDecide}
+            <p>They have been gone for a while. Ending the game counts as a win for you.</p>
+            <div class="notice-actions">
+              <button class="btn" on:click={$droppedPlayer.onKeepWaiting}>Keep waiting</button>
+              <button class="btn" on:click={$droppedPlayer.onEndGame}>End game</button>
+            </div>
+          {/if}
+        {/if}
+      </div>
+    {:else if $isPaused}
       <p class="paused">Waiting for server...</p>
     {/if}
-    {#if $pendingUpgrade}
-      <div class="upgrades">
-        {#each $pendingUpgrade?.options ?? [] as option}
-          {@const { label, description } = renderUpgradeText(option)}
-            <button class="card" on:click={() => select(option.id)}>
-              {#if option.unitName}
-                <img src={Units[option.unitName].url} alt={option.unitName}>
-              {/if}
-              <h3>{label}</h3>
-              <p>{description}</p>
-            </button>
-        {/each}
-      </div>
-      <p class:warning={timeRemaining <= 5}>{timeRemaining} seconds remaining</p>
-    {/if}
+    <UpgradeSelect />
     {#if faction === Faction.Crown}
       <CrownUI />
     {/if}
@@ -88,29 +63,20 @@
   .ui-container.waiting {
     background-color: rgba(0,0,0,0.2);
   }
-  .upgrades {
+  .notice {
+    pointer-events: all;
     display: flex;
-    justify-content: center;
+    flex-direction: column;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 16px;
-  }
-  .upgrades .card {
-    width: 300px;
-    padding: 10px 15px;
+    gap: 12px;
+    padding: 24px 32px;
+    text-align: center;
     background-color: var(--bg-primary);
     border-radius: 8px;
   }
-  .upgrades .card:hover {
-    background-color: var(--bg-secondary);
-  }
-  .upgrades .card h3 {
-    margin-bottom: 16px;
-  }
-  .upgrades .card img {
-    max-height: 200px;
-  }
-  .warning {
-    color: var(--error);
+  .notice-actions {
+    display: flex;
+    gap: 16px;
+    margin-top: 8px;
   }
 </style>
