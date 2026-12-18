@@ -45,6 +45,8 @@ export const createHealthSystem = () => {
         });
       }
 
+      // the next Damage (e.g. from a spell) must not inherit this crit
+      Damage.isCrit[eid] = 0;
       removeComponent(world, eid, Damage);
 
       if (Health.current[eid] <= 0) {

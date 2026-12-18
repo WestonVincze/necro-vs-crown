@@ -1,5 +1,11 @@
 import { addComponent, addEntity } from "bitecs";
-import { type Vector2, type World, SpriteTexture, SpriteType } from "../types";
+import {
+  type UnitName,
+  type Vector2,
+  type World,
+  SpriteTexture,
+  SpriteType,
+} from "../types";
 import {
   Collider,
   CollisionLayers,
@@ -45,6 +51,10 @@ export const createProjectileEntity = (
   targetPosition: Vector2,
   attackBonus: number,
   damage: number,
+  source: { unit: UnitName | null; isCrit: boolean } = {
+    unit: null,
+    isCrit: false,
+  },
 ) => {
   // get projectile data from name
   const eid = addEntity(world);
@@ -107,6 +117,8 @@ export const createProjectileEntity = (
   addComponent(world, eid, Projectile);
   Projectile.attackBonus[eid] = attackBonus;
   Projectile.damage[eid] = damage;
+  Projectile.isCrit[eid] = source.isCrit ? 1 : 0;
+  Projectile.sourceUnit[eid] = source.unit;
 
   if (world.networkType === "networked") {
     addComponent(world, eid, Networked);

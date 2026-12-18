@@ -26,6 +26,11 @@ export const createProjectileCollisionSystem = () => {
             colliderEid,
             Projectile.attackBonus[projectileEid],
             Projectile.damage[projectileEid],
+            {
+              attacker: Projectile.sourceUnit[projectileEid] ?? null,
+              ranged: true,
+              isCrit: Projectile.isCrit[projectileEid] === 1,
+            },
           );
           if (amount !== -1) {
             addComponent(world, projectileEid, Dead);

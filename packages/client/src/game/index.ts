@@ -14,6 +14,8 @@ const soloConfig: Types.Core.GameConfig = {
   parent: "game-container",
   fps: { smoothStep: true, limit: 60 },
   roundPixels: true,
+  // all audio goes through src/audio (it outlives any one Phaser game)
+  audio: { noAudio: true },
   render: {
     pixelArt: true,
   },
@@ -25,6 +27,8 @@ const versusConfig: Types.Core.GameConfig = {
   scale: { mode: Phaser.Scale.RESIZE },
   parent: "game-container",
   roundPixels: true,
+  // all audio goes through src/audio (it outlives any one Phaser game)
+  audio: { noAudio: true },
   render: {
     pixelArt: true,
   },
@@ -37,6 +41,8 @@ const playgroundConfig: Types.Core.GameConfig = {
   parent: "game-container",
   fps: { smoothStep: true, limit: 60 },
   roundPixels: true,
+  // all audio goes through src/audio (it outlives any one Phaser game)
+  audio: { noAudio: true },
   render: {
     pixelArt: true,
   },

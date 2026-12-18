@@ -43,7 +43,9 @@ import {
   createDrawSpellEffectSystem,
   createHealthBarSystem,
   createPathDebugDrawer,
+  createSoundSystem,
 } from "$game/systems";
+import { music } from "../../audio";
 import {
   bindWorldEventsToStores,
   installDebugToggle,
@@ -212,11 +214,14 @@ export class SoloModeScene extends Scene {
 
     this.tickSystems = pipeline(createTickSystems());
 
+    const sounds = createSoundSystem(this.world, this);
+
     this.renderSystems = pipeline([
       createDrawCollisionSystem(this.world, this),
       createDrawSpellEffectSystem(this.world, this),
       createSpriteSystem(this.world, this, this.spriteMap, this.playerType),
       createHealthBarSystem(this.world, this),
+      sounds.system,
     ]);
 
     // reactive systems
@@ -228,7 +233,10 @@ export class SoloModeScene extends Scene {
     installDebugToggle(this);
     const unbindEvents = bindWorldEventsToStores(this.world);
 
+    music.play("game");
+
     onSceneEnd(this, () => {
+      music.play("menu");
       unbindEvents();
       this.upgradeRounds.dispose();
       pendingUpgrade.set(null);

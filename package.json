@@ -13,7 +13,7 @@
     "client:start": "pnpm --filter @necro-crown/client dev",
     "server:build": "pnpm --filter @necro-crown/server build",
     "server:start": "pnpm --filter @necro-crown/server start",
-    "test": "pnpm --filter @necro-crown/shared test",
+    "test": "pnpm --filter @necro-crown/shared test && pnpm --filter @necro-crown/client test",
     "typecheck": "pnpm --filter @necro-crown/shared build && pnpm -r typecheck",
     "check": "pnpm run typecheck && pnpm run test"
   },

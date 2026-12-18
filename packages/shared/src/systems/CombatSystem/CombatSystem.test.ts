@@ -33,7 +33,7 @@ describe("Combat System and helpers", () => {
 
     const consoleWarnSpy = vi.spyOn(console, "warn");
     const checkIfWithinDistanceSpy = vi.spyOn(utils, "checkIfWithinDistance");
-    const rollDamageSpy = vi.spyOn(utils, "rollDamage");
+    const rollDamageSpy = vi.spyOn(utils, "rollAttackDamage");
 
     beforeEach(() => {
       world = createWorld();
@@ -121,7 +121,7 @@ describe("Combat System and helpers", () => {
 
     it("adds Damage component and amount when an attack is rolled", () => {
       const MOCK_DAMAGE = 5;
-      rollDamageSpy.mockReturnValue(MOCK_DAMAGE);
+      rollDamageSpy.mockReturnValue({ damage: MOCK_DAMAGE, isCrit: false });
       const target = addEntity(world);
       addComponent(world, attacker, CombatTarget(target));
 

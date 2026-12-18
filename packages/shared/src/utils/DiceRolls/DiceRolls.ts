@@ -10,20 +10,32 @@ export const rollToCrit = (critChance: number) => {
   return rollDice(100) + critChance >= 100;
 };
 
+export type DamageRoll = {
+  damage: number;
+  /** true when the crit multiplier was applied */
+  isCrit: boolean;
+};
+
+/** Rolls an attack's damage, reporting whether it was a critical hit. */
+export const rollAttackDamage = (
+  maxHit: number,
+  damageBonus: number,
+  critChance?: number,
+  critDamage: number = 1,
+): DamageRoll => {
+  const damage = rollDice(maxHit, damageBonus);
+
+  if (damage > 0 && critChance && rollToCrit(critChance)) {
+    return { damage: damage * critDamage, isCrit: true };
+  }
+
+  return { damage, isCrit: false };
+};
+
 export const rollDamage = (
   maxHit: number,
   damageBonus: number,
   critChance?: number,
   critDamage: number = 1,
-): number => {
-  let damage = 0;
-  let critMod = 1;
-
-  damage = rollDice(maxHit, damageBonus);
-
-  if (damage > 0 && critChance && rollToCrit(critChance)) {
-    critMod = critDamage;
-  }
-
-  return (damage *= critMod);
-};
+): number =>
+  rollAttackDamage(maxHit, damageBonus, critChance, critDamage).damage;

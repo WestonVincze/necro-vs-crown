@@ -6,3 +6,4 @@ export * from "./DrawPathSystem";
 export * from "./HealthBarSystem";
 export * from "./HitSplatSystem";
 export * from "./NetworkInterpolationSystem";
+export * from "./SoundSystem";

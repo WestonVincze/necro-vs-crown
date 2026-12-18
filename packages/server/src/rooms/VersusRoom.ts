@@ -23,7 +23,7 @@ import {
   stepWorldTime,
   FIXED_TIMESTEP_MS,
   TICK_INTERVAL_MS,
-  type HitSplatEvent,
+  createGameEventRecorder,
   Input,
   createArcherTower,
   Cursor,
@@ -101,6 +101,8 @@ export class VersusRoom extends Room {
   private systems!: Pipeline;
   private tickSystems!: Pipeline;
 
+  private eventRecorder!: ReturnType<typeof createGameEventRecorder>;
+
   private upgradeRounds = new UpgradeRounds({
     durationMs: UPGRADE_ROUND_DURATION_MS,
   });
@@ -154,9 +156,8 @@ export class VersusRoom extends Room {
 
     this.tickSystems = pipeline(createTickSystems());
 
-    this.world.gameEvents.hitSplat$.subscribe((e: HitSplatEvent) => {
-      this.broadcast("hitsplat", e);
-    });
+    // one-off effects (hitsplats, sounds) are sent with the next state update
+    this.eventRecorder = createGameEventRecorder(this.world.gameEvents);
 
     this.world.gameEvents.gameOver$.subscribe((e: GameOverEvent) =>
       this.endGame(e.winner),
@@ -459,6 +460,15 @@ export class VersusRoom extends Room {
       }
     }
 
+    // after the structure they refer to, before the values that follow them
+    const events = this.eventRecorder.drain();
+    if (events.length > 0) {
+      for (const [sessionId, player] of this.players) {
+        if (player.status !== "ready") continue;
+        this.clients.getById(sessionId)?.send("events", events);
+      }
+    }
+
     // nothing moves while paused, so there is nothing new to send
     if (!this.stateDirty) return;
     this.stateDirty = false;
@@ -699,6 +709,7 @@ export class VersusRoom extends Room {
     this.stopWaitingForReconnections();
     this.upgradeRounds.dispose();
     this.crownState.destroy();
+    this.eventRecorder?.dispose();
     destroyGameWorld(this.world);
   }
 }

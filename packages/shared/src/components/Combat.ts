@@ -1,4 +1,4 @@
-import type { Faction } from "../types";
+import type { Faction, UnitName } from "../types";
 
 export const RangedUnit = {
   projectileType: [] as number[],
@@ -9,6 +9,9 @@ export const RangedUnit = {
 export const Projectile = {
   attackBonus: [] as number[],
   damage: [] as number[],
+  isCrit: [] as number[],
+  /** the unit that fired it (null for non-units like the archer tower) */
+  sourceUnit: [] as (UnitName | null)[],
 };
 
 /** EFFECTS */

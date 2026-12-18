@@ -1,10 +1,4 @@
-import {
-  query,
-  hasComponent,
-  removeEntity,
-  observe,
-  onAdd,
-} from "bitecs";
+import { query, hasComponent, removeEntity, observe, onAdd } from "bitecs";
 import { createBonesEntity, createUnitEntity } from "../../entities";
 import {
   Crown,
@@ -13,6 +7,8 @@ import {
   Necro,
   Player,
   Position,
+  Health,
+  UnitMeta,
 } from "../../components";
 import { Faction, UnitName, type World } from "../../types";
 
@@ -44,6 +40,22 @@ export const createDeathSystem = (
     }
 
     for (const eid of query(world, [Dead])) {
+      // only units die; bones and projectiles are just cleaned up
+      if (
+        hasComponent(world, eid, Health) &&
+        hasComponent(world, eid, Position)
+      ) {
+        world.gameEvents?.death$.next({
+          unit: hasComponent(world, eid, UnitMeta) ? UnitMeta.name[eid] : null,
+          faction: hasComponent(world, eid, Necro)
+            ? Faction.Necro
+            : hasComponent(world, eid, Crown)
+              ? Faction.Crown
+              : null,
+          position: { x: Position.x[eid], y: Position.y[eid] },
+        });
+      }
+
       // TODO: implement item drops
       if (hasComponent(world, eid, Crown)) {
         const x = Position.x[eid];

@@ -8,7 +8,8 @@ import {
   networkSyncComponents,
   createGameWorld,
   destroyGameWorld,
-  type HitSplatEvent,
+  type ForwardedGameEvent,
+  replayGameEvents,
   type Pipeline,
   pipeline,
   type World,
@@ -25,7 +26,9 @@ import {
   createHitSplatSystem,
   createHealthBarSystem,
   createNetworkInterpolation,
+  createSoundSystem,
 } from "$game/systems";
+import { music } from "../../audio";
 import { get } from "svelte/store";
 import { installDebugToggle } from "$game/GameEventBridge";
 import { createInputState } from "../../input/InputState";
@@ -73,12 +76,15 @@ export class VersusModeScene extends Scene {
 
     const interpolation = createNetworkInterpolation(this.world);
 
+    const sounds = createSoundSystem(this.world, this);
+
     this.renderSystems = pipeline([
       interpolation.system,
       createDrawCollisionSystem(this.world, this),
       createDrawSpellEffectSystem(this.world, this),
       createSpriteSystem(this.world, this, this.spriteMap, this.playerType),
       createHealthBarSystem(this.world, this),
+      sounds.system,
     ]);
 
     // reactive systems initialize once
@@ -100,6 +106,7 @@ export class VersusModeScene extends Scene {
       const view = new Uint8Array(data);
       snapshotDeserialize(view.buffer, this.idMap);
       interpolation.onStateUpdate();
+      sounds.onSnapshot();
     });
 
     // updates to structure (entity/component additions and removals)
@@ -137,8 +144,9 @@ export class VersusModeScene extends Scene {
       pendingUpgrade.set(null);
     });
 
-    this.room.onMessage("hitsplat", (e: HitSplatEvent) => {
-      this.world.gameEvents.hitSplat$.next(e);
+    // one-off effects (hitsplats, sounds) recorded by the server since its last update
+    this.room.onMessage("events", (batch: ForwardedGameEvent[]) => {
+      replayGameEvents(this.world.gameEvents, batch);
     });
 
     this.room.onMessage("gameOver", (e) => {
@@ -210,7 +218,10 @@ export class VersusModeScene extends Scene {
 
     installDebugToggle(this);
 
+    music.play("game");
+
     onSceneEnd(this, () => {
+      music.play("menu");
       this.room.removeAllListeners();
       destroyGameWorld(this.world);
     });

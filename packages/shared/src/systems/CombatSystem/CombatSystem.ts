@@ -28,6 +28,7 @@ import {
   Knockback,
   ExternalForce,
   Stunned,
+  UnitMeta,
 } from "../../components";
 import {
   checkIfWithinDistance,
@@ -36,8 +37,8 @@ import {
 } from "../../utils";
 import { CombatTarget } from "../../relations";
 import { createProjectileEntity, ProjectileName } from "../../entities";
-import { rollDamage, rollToHit } from "../../utils";
-import { type World } from "../../types";
+import { rollAttackDamage, rollToHit } from "../../utils";
+import { type UnitName, type World } from "../../types";
 
 /**
  * TODO: break down in more isolated systems
@@ -81,7 +82,15 @@ export const createCombatSystem = () => {
       const critChance = CritChance.current[eid];
       const critDamage = CritDamage.current[eid];
 
-      const damage = rollDamage(maxHit, damageBonus, critChance, critDamage);
+      const { damage, isCrit } = rollAttackDamage(
+        maxHit,
+        damageBonus,
+        critChance,
+        critDamage,
+      );
+      const attackerUnit = hasComponent(world, eid, UnitMeta)
+        ? UnitMeta.name[eid]
+        : null;
 
       if (hasComponent(world, eid, RangedUnit)) {
         // TODO: store data for commonly used offsets or create helper functions
@@ -98,10 +107,15 @@ export const createCombatSystem = () => {
           targetPosition,
           attackBonus,
           damage,
+          { unit: attackerUnit, isCrit },
         );
         wasAttackMade = true;
       } else {
-        const amount = attackEntity(world, targetEid, attackBonus, damage);
+        const amount = attackEntity(world, targetEid, attackBonus, damage, {
+          attacker: attackerUnit,
+          ranged: false,
+          isCrit,
+        });
 
         wasAttackMade = !(amount === -1);
 
@@ -143,16 +157,31 @@ export const createCombatSystem = () => {
   };
 };
 
+export type AttackSource = {
+  /** the attacking unit, or null when it is not a unit (e.g. the archer tower) */
+  attacker: UnitName | null;
+  ranged: boolean;
+  /** whether `damage` already includes a critical hit multiplier */
+  isCrit: boolean;
+};
+
+const UNKNOWN_SOURCE: AttackSource = {
+  attacker: null,
+  ranged: false,
+  isCrit: false,
+};
+
 /**
  * If `targetEid` does not exist or does not have `Health` and `Armor` components the attack will not be rolled
- * Adds a `Damage` component to the target if the attack is rolled
- * @returns `true` if the attack was **rolled**, `false` otherwise
+ * Adds a `Damage` component to the target and emits `attack$` if the attack is rolled
+ * @returns the damage dealt (0 on a miss), or -1 if no attack was rolled
  */
 export const attackEntity = (
   world: World,
   targetEid: number,
   attackBonus: number,
   damage: number,
+  source: AttackSource = UNKNOWN_SOURCE,
 ): number => {
   if (!entityExists(world, targetEid)) {
     console.warn(`Attack Failed: Target ${targetEid} does not exist.`);
@@ -172,13 +201,27 @@ export const attackEntity = (
   }
 
   const amount = rollToHit(Armor.current[targetEid], attackBonus) ? damage : 0;
+  const isCrit = source.isCrit && amount > 0;
 
   if (hasComponent(world, targetEid, Damage)) {
     Damage.amount[targetEid] += amount;
+    if (isCrit) Damage.isCrit[targetEid] = 1;
   } else {
     addComponent(world, targetEid, Damage);
     Damage.amount[targetEid] = amount;
+    Damage.isCrit[targetEid] = isCrit ? 1 : 0;
   }
+
+  world.gameEvents?.attack$.next({
+    attacker: source.attacker,
+    target: hasComponent(world, targetEid, UnitMeta)
+      ? UnitMeta.name[targetEid]
+      : null,
+    ranged: source.ranged,
+    result: amount === 0 ? "miss" : isCrit ? "crit" : "hit",
+    amount,
+    position: { x: Position.x[targetEid], y: Position.y[targetEid] },
+  });
 
   return amount;
 };
