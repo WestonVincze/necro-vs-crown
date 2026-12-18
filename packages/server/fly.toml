@@ -12,6 +12,21 @@ primary_region = "lhr"  # pick your region
   internal_port = 2567
   protocol = "tcp"
 
+  # Shut the machine down once nobody is connected, and let the proxy boot it
+  # again on the next connection. "stop" rather than "suspend": a resumed
+  # machine believes its previous TCP connections are still live, which is a
+  # poor fit for long-lived WebSockets.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  # Count open WebSockets as load. The proxy only stops a lone machine when it
+  # sees a load of 0, so connection-based accounting is what keeps it alive
+  # mid-match; request-based accounting can read an idle socket as no load.
+  [services.concurrency]
+    type = "connections"
+    soft_limit = 20
+
   [[services.ports]]
     port = 443
     handlers = ["tls", "http"]
